@@ -1,5 +1,6 @@
 package com.blocknote.app.data.model
 
+import com.blocknote.app.util.NoteBodyParser
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
@@ -10,7 +11,7 @@ data class Note(
     val body: String = "",
     val checklist: List<ChecklistItem> = emptyList(),
     val isChecklistMode: Boolean = false,
-    val tag: String = "IDEAS",
+    val tag: String = "",
     val color: NoteColor = NoteColor.BUTTER,
     val isPinned: Boolean = false,
     val isArchived: Boolean = false,
@@ -21,14 +22,20 @@ data class Note(
     val updatedAt: Long = System.currentTimeMillis(),
     val trashedAt: Long? = null,
 ) {
-    val hasChecklist: Boolean get() = isChecklistMode || checklist.isNotEmpty()
-    val checklistDoneCount: Int get() = checklist.count { it.checked }
+    private val effectiveBody: String
+        get() = NoteBodyParser.mergeLegacyChecklist(body, checklist)
+
+    private val inlineTaskCounts: Pair<Int, Int>
+        get() = NoteBodyParser.countTasks(effectiveBody)
+
+    val hasChecklist: Boolean get() = inlineTaskCounts.second > 0
+    val checklistDoneCount: Int get() = inlineTaskCounts.first
+    val checklistTotalCount: Int get() = inlineTaskCounts.second
     val normalizedTag: String get() = normalizeTag(tag)
+    val hasTag: Boolean get() = normalizedTag.isNotEmpty()
 
     companion object {
-        fun normalizeTag(raw: String): String {
-            val cleaned = raw.trim().removePrefix("#").trim()
-            return if (cleaned.isEmpty()) "IDEAS" else cleaned.uppercase()
-        }
+        fun normalizeTag(raw: String): String =
+            raw.trim().removePrefix("#").trim().uppercase()
     }
 }

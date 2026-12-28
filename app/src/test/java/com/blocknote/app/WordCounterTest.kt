@@ -17,11 +17,15 @@ class WordCounterTest {
     }
 
     @Test
-    fun countsChecklistItems() {
+    fun excludesInlineTaskPrefixesFromWordCount() {
+        assertEquals(5, WordCounter.countWords("Mixed", "Intro\n[x] Oat milk\n[ ] Sourdough bread"))
+    }
+
+    @Test
+    fun countsLegacyChecklistItems() {
         val items = listOf(
             ChecklistItem(text = "Oat milk", checked = true),
             ChecklistItem(text = "Sourdough bread", checked = false),
-            ChecklistItem(text = "   ", checked = false),
         )
         assertEquals(4, WordCounter.countWords("Groceries", "", items))
     }

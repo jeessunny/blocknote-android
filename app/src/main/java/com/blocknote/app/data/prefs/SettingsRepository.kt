@@ -19,11 +19,13 @@ private val Context.blockNoteDataStore: DataStore<Preferences> by preferencesDat
 interface SettingsDataSource {
     val settings: Flow<AppSettings>
     val hasSeededDatabase: Flow<Boolean>
+    val hasSeededTags: Flow<Boolean>
     suspend fun setThemeMode(mode: ThemeMode)
     suspend fun setDefaultLayout(mode: LayoutMode)
     suspend fun setDefaultNoteColor(color: NoteColor)
     suspend fun setConfirmBeforeDelete(confirm: Boolean)
     suspend fun markDatabaseSeeded()
+    suspend fun markTagsSeeded()
 }
 
 class SettingsRepository(private val context: Context) : SettingsDataSource {
@@ -33,6 +35,7 @@ class SettingsRepository(private val context: Context) : SettingsDataSource {
         val DEFAULT_NOTE_COLOR = stringPreferencesKey("default_note_color")
         val CONFIRM_BEFORE_DELETE = booleanPreferencesKey("confirm_before_delete")
         val HAS_SEEDED_DB = booleanPreferencesKey("has_seeded_db")
+        val HAS_SEEDED_TAGS = booleanPreferencesKey("has_seeded_tags")
     }
 
     override val settings: Flow<AppSettings> = context.blockNoteDataStore.data.map { prefs ->
@@ -50,6 +53,9 @@ class SettingsRepository(private val context: Context) : SettingsDataSource {
 
     override val hasSeededDatabase: Flow<Boolean> =
         context.blockNoteDataStore.data.map { it[Keys.HAS_SEEDED_DB] ?: false }
+
+    override val hasSeededTags: Flow<Boolean> =
+        context.blockNoteDataStore.data.map { it[Keys.HAS_SEEDED_TAGS] ?: false }
 
     override suspend fun setThemeMode(mode: ThemeMode) {
         context.blockNoteDataStore.edit { it[Keys.THEME_MODE] = mode.name }
@@ -69,5 +75,9 @@ class SettingsRepository(private val context: Context) : SettingsDataSource {
 
     override suspend fun markDatabaseSeeded() {
         context.blockNoteDataStore.edit { it[Keys.HAS_SEEDED_DB] = true }
+    }
+
+    override suspend fun markTagsSeeded() {
+        context.blockNoteDataStore.edit { it[Keys.HAS_SEEDED_TAGS] = true }
     }
 }

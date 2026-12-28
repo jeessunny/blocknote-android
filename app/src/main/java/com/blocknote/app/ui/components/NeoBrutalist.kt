@@ -340,14 +340,13 @@ fun BrutalSearchBar(
                         .clickable { onQueryChange("") },
                 )
             }
-            val goShape = RoundedCornerShape(4.dp)
-            Box(
-                modifier = Modifier
-                    .clip(goShape)
-                    .background(palette.noteButter, goShape)
-                    .border(1.dp, palette.outline, goShape)
-                    .clickable(onClick = onSubmit)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            BrutalSurface(
+                backgroundColor = palette.noteButter,
+                borderWidth = 1.5.dp,
+                cornerRadius = 4.dp,
+                shadowOffset = 2.dp,
+                onClick = onSubmit,
+                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
             ) {
                 Text(
                     text = "GO",

@@ -228,8 +228,8 @@ private fun ArchiveNoteCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 BrutalButton(
-                    label = if (wideLayout) "Restore" else "Restore",
-                    icon = if (wideLayout) Icons.Outlined.Unarchive else null,
+                    label = "Restore",
+                    icon = Icons.Outlined.Unarchive,
                     onClick = onUnarchive,
                     containerColor = palette.noteWhite,
                     contentColor = palette.onNoteButter,

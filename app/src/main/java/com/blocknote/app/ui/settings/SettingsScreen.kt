@@ -79,11 +79,11 @@ fun SettingsScreen(
     onDefaultLayoutChange: (LayoutMode) -> Unit,
     onDefaultColorChange: (NoteColor) -> Unit,
     onConfirmBeforeDeleteChange: (Boolean) -> Unit,
-    onAddCustomTag: (String) -> Unit,
-    onDeleteCustomTag: (String) -> Unit,
+    onAddTag: (String) -> Unit,
+    onDeleteTag: (String) -> Unit,
     onBuildBackupJson: suspend () -> String,
     onImportBackupJson: (String) -> Unit,
-    onResetDemoNotes: () -> Unit,
+    onResetWelcomeNote: () -> Unit,
     onNotify: (String) -> Unit,
     onClearMessage: () -> Unit,
 ) {
@@ -188,8 +188,8 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            // Appearance card
-            SettingsSectionCard(title = "Appearance", badge = "THEME") {
+            // Appearance card (no top-right sub-heading badge)
+            SettingsSectionCard(title = "Appearance") {
                 Text(
                     text = "Color Mode",
                     style = MaterialTheme.typography.labelLarge,
@@ -210,8 +210,8 @@ fun SettingsScreen(
                 }
             }
 
-            // Defaults card
-            SettingsSectionCard(title = "Defaults", badge = "EDITOR") {
+            // Defaults card (no top-right sub-heading badge)
+            SettingsSectionCard(title = "Defaults") {
                 Text(
                     text = "Home Layout",
                     style = MaterialTheme.typography.labelLarge,
@@ -287,7 +287,11 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp),
+                    ) {
                         Text(
                             text = "Confirm before delete",
                             style = MaterialTheme.typography.labelLarge,
@@ -314,8 +318,8 @@ fun SettingsScreen(
                 }
             }
 
-            // Custom tags management
-            SettingsSectionCard(title = "Custom Tags", badge = "${uiState.customTags.size}") {
+            // Tags management — ALL tags including pre-built WORK, LIST, IDEAS are deletable!
+            SettingsSectionCard(title = "Tags") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -347,9 +351,9 @@ fun SettingsScreen(
                     }
                     BrutalIconButton(
                         icon = Icons.Outlined.Add,
-                        contentDescription = "Add custom tag",
+                        contentDescription = "Add tag",
                         onClick = {
-                            onAddCustomTag(tagInput)
+                            onAddTag(tagInput)
                             tagInput = ""
                         },
                         containerColor = palette.noteButter,
@@ -357,9 +361,9 @@ fun SettingsScreen(
                     )
                 }
 
-                if (uiState.customTags.isEmpty()) {
+                if (uiState.tags.isEmpty()) {
                     Text(
-                        text = "Built-in tags: WORK, LIST, IDEAS. Add your own tags to filter Home notes.",
+                        text = "No tags yet. Add a tag above to filter notes on Home.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.onSurfaceVariant,
                     )
@@ -368,7 +372,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        uiState.customTags.forEach { tag ->
+                        uiState.tags.forEach { tag ->
                             BrutalSurface(
                                 backgroundColor = palette.noteMint,
                                 cornerRadius = 4.dp,
@@ -391,7 +395,7 @@ fun SettingsScreen(
                                         tint = palette.onNoteMint,
                                         modifier = Modifier
                                             .size(14.dp)
-                                            .clickable { onDeleteCustomTag(tag) },
+                                            .clickable { onDeleteTag(tag) },
                                     )
                                 }
                             }
@@ -401,7 +405,7 @@ fun SettingsScreen(
             }
 
             // Backup & Data
-            SettingsSectionCard(title = "Backup & Data", badge = "OFFLINE") {
+            SettingsSectionCard(title = "Backup & Data") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -434,7 +438,7 @@ fun SettingsScreen(
                     )
                 }
                 BrutalButton(
-                    label = "Reset Demo Notes",
+                    label = "Restore Welcome Note",
                     icon = Icons.Outlined.RestartAlt,
                     onClick = { confirmReset = true },
                     containerColor = palette.surfaceSubtle,
@@ -444,7 +448,7 @@ fun SettingsScreen(
                 )
             }
 
-            // About footer card
+            // About footer card with dynamic alpha version
             BrutalSurface(
                 modifier = Modifier.fillMaxWidth(),
                 backgroundColor = palette.noteButter,
@@ -481,12 +485,12 @@ fun SettingsScreen(
 
     if (confirmReset) {
         BrutalConfirmDialog(
-            title = "Reset Demo Notes?",
-            message = "This replaces all current notes and custom tags with the original sample workspace.",
-            confirmLabel = "Reset",
+            title = "Restore Welcome Note?",
+            message = "This replaces all current notes and tags with the default welcome guide and starter tags.",
+            confirmLabel = "Restore",
             onConfirm = {
                 confirmReset = false
-                onResetDemoNotes()
+                onResetWelcomeNote()
             },
             onDismiss = { confirmReset = false },
         )
@@ -496,7 +500,6 @@ fun SettingsScreen(
 @Composable
 private fun SettingsSectionCard(
     title: String,
-    badge: String,
     content: @Composable () -> Unit,
 ) {
     val palette = BlockNoteThemeTokens.palette
@@ -511,22 +514,11 @@ private fun SettingsSectionCard(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = palette.onSurface,
-                )
-                BrutalBadge(
-                    text = badge,
-                    backgroundColor = palette.surfaceSubtle,
-                    contentColor = palette.onSurface,
-                )
-            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.onSurface,
+            )
             HorizontalDivider(thickness = 1.dp, color = palette.outlineVariant)
             content()
         }

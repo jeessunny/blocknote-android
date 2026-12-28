@@ -59,6 +59,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.blocknote.app.BuildConfig
 import com.blocknote.app.data.model.Note
 import com.blocknote.app.ui.components.BrutalBadge
 import com.blocknote.app.ui.components.BrutalButton
@@ -239,22 +240,7 @@ fun HomeScreen(
                                 onClick = { onSelectFilter(HomeFilterKey.PINNED.slug) },
                                 leadingIcon = Icons.Outlined.PushPin,
                             )
-                            BrutalChip(
-                                label = "WORK",
-                                selected = uiState.activeFilter == HomeFilterKey.WORK.slug,
-                                onClick = { onSelectFilter(HomeFilterKey.WORK.slug) },
-                            )
-                            BrutalChip(
-                                label = "LISTS",
-                                selected = uiState.activeFilter == HomeFilterKey.LIST.slug,
-                                onClick = { onSelectFilter(HomeFilterKey.LIST.slug) },
-                            )
-                            BrutalChip(
-                                label = "IDEAS",
-                                selected = uiState.activeFilter == HomeFilterKey.IDEAS.slug,
-                                onClick = { onSelectFilter(HomeFilterKey.IDEAS.slug) },
-                            )
-                            uiState.customTags.forEach { tag ->
+                            uiState.availableTags.forEach { tag ->
                                 val slug = tag.lowercase(Locale.ROOT)
                                 BrutalChip(
                                     label = tag,
@@ -335,7 +321,7 @@ fun HomeScreen(
                             count = uiState.recentNotes.size,
                             countBg = palette.badgeBg,
                             countFg = palette.badgeText,
-                            trailingLabel = "UPDATED TODAY",
+                            trailingLabel = "RECENT",
                         )
                     }
                     if (uiState.isListMode) {
@@ -479,10 +465,6 @@ fun HomeScreen(
                     drawerOpen = false
                     onOpenTrash()
                 },
-                onOpenSettings = {
-                    drawerOpen = false
-                    onOpenSettings()
-                },
             )
         }
     }
@@ -534,7 +516,6 @@ private fun HomeSidebarDrawer(
     onClose: () -> Unit,
     onOpenArchive: () -> Unit,
     onOpenTrash: () -> Unit,
-    onOpenSettings: () -> Unit,
 ) {
     val palette = BlockNoteThemeTokens.palette
     Column(
@@ -595,21 +576,13 @@ private fun HomeSidebarDrawer(
                     contentColor = palette.onErrorContainer,
                     onClick = onOpenTrash,
                 )
-                DrawerNavCard(
-                    label = "Settings",
-                    icon = Icons.Outlined.Settings,
-                    count = null,
-                    containerColor = palette.noteButter,
-                    contentColor = palette.onNoteButter,
-                    onClick = onOpenSettings,
-                )
             }
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             HorizontalDivider(thickness = 1.dp, color = palette.outline)
             Text(
-                text = "BLOCKNOTE V2.4",
+                text = "BLOCKNOTE V${BuildConfig.VERSION_NAME}",
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.onSurfaceVariant,
             )

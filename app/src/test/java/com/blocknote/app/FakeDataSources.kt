@@ -16,9 +16,11 @@ class FakeSettingsDataSource(
 ) : SettingsDataSource {
     private val state = MutableStateFlow(initial)
     private val seeded = MutableStateFlow(true)
+    private val tagsSeeded = MutableStateFlow(true)
 
     override val settings: Flow<AppSettings> = state
     override val hasSeededDatabase: Flow<Boolean> = seeded
+    override val hasSeededTags: Flow<Boolean> = tagsSeeded
 
     override suspend fun setThemeMode(mode: ThemeMode) {
         state.value = state.value.copy(themeMode = mode)
@@ -39,11 +41,15 @@ class FakeSettingsDataSource(
     override suspend fun markDatabaseSeeded() {
         seeded.value = true
     }
+
+    override suspend fun markTagsSeeded() {
+        tagsSeeded.value = true
+    }
 }
 
 class FakeNotesDataSource(
     initialNotes: List<Note> = emptyList(),
-    initialTags: List<String> = emptyList(),
+    initialTags: List<String> = listOf("WORK", "LIST", "IDEAS"),
 ) : NotesDataSource {
     private val notes = MutableStateFlow(initialNotes)
     private val tags = MutableStateFlow(initialTags)
@@ -63,7 +69,7 @@ class FakeNotesDataSource(
     override fun observeTrashedCount(): Flow<Int> =
         observeTrashedNotes().map { it.size }
 
-    override fun observeCustomTags(): Flow<List<String>> = tags
+    override fun observeTags(): Flow<List<String>> = tags
 
     override suspend fun ensureSeeded() {}
 
@@ -105,15 +111,15 @@ class FakeNotesDataSource(
         notes.value = notes.value.filterNot { it.isTrashed }
     }
 
-    override suspend fun addCustomTag(rawTag: String): String? {
-        val clean = rawTag.trim().removePrefix("#").uppercase()
-        if (clean.isEmpty() || clean in tags.value) return null
+    override suspend fun addTag(rawTag: String): String? {
+        val clean = Note.normalizeTag(rawTag)
+        if (clean.isEmpty() || tags.value.any { it.equals(clean, ignoreCase = true) }) return null
         tags.value = tags.value + clean
         return clean
     }
 
-    override suspend fun deleteCustomTag(tag: String) {
-        tags.value = tags.value.filterNot { it == tag.uppercase() }
+    override suspend fun deleteTag(tag: String) {
+        tags.value = tags.value.filterNot { it.equals(Note.normalizeTag(tag), ignoreCase = true) }
     }
 
     override suspend fun exportBackupJson(): String = "{}"

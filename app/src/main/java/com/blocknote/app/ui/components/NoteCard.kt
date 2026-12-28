@@ -25,6 +25,8 @@ import androidx.compose.ui.unit.dp
 import com.blocknote.app.data.model.Note
 import com.blocknote.app.data.model.NoteColor
 import com.blocknote.app.ui.theme.BlockNoteThemeTokens
+import com.blocknote.app.util.NoteBlock
+import com.blocknote.app.util.NoteBodyParser
 import com.blocknote.app.util.TimeFormatter
 
 @Composable
@@ -47,6 +49,14 @@ fun NoteCard(
         if (palette.isDark && note.color == NoteColor.WHITE) palette.surfaceElevated else palette.noteWhite
     }
     val badgeText = if (palette.isDark && note.color == NoteColor.WHITE) palette.onSurface else palette.onNoteButter
+
+    val mergedBody = NoteBodyParser.mergeLegacyChecklist(note.body, note.checklist)
+    val blocks = NoteBodyParser.parseBlocks(mergedBody).filter { block ->
+        when (block) {
+            is NoteBlock.TextLine -> block.text.isNotBlank()
+            is NoteBlock.TaskLine -> true
+        }
+    }
 
     BrutalSurface(
         modifier = modifier.fillMaxWidth(),
@@ -80,43 +90,54 @@ fun NoteCard(
                                 .weight(1f)
                                 .padding(end = 8.dp),
                         )
+                        if (note.isPinned || note.hasTag) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (note.isPinned) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PushPin,
+                                        contentDescription = "Pinned",
+                                        tint = contentColor,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                if (note.hasTag) {
+                                    BrutalBadge(
+                                        text = note.normalizedTag,
+                                        backgroundColor = badgeBg,
+                                        contentColor = badgeText,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if (note.hasTag || note.isPinned) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            if (note.hasTag) {
+                                BrutalBadge(
+                                    text = note.normalizedTag,
+                                    backgroundColor = badgeBg,
+                                    contentColor = badgeText,
+                                )
+                            } else {
+                                // Keep pin aligned cleanly at the right edge when untagged
+                                Row {}
+                            }
                             if (note.isPinned) {
                                 Icon(
                                     imageVector = Icons.Filled.PushPin,
                                     contentDescription = "Pinned",
                                     tint = contentColor,
-                                    modifier = Modifier.size(16.dp),
+                                    modifier = Modifier.size(17.dp),
                                 )
                             }
-                            BrutalBadge(
-                                text = note.normalizedTag,
-                                backgroundColor = badgeBg,
-                                contentColor = badgeText,
-                            )
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        BrutalBadge(
-                            text = note.normalizedTag,
-                            backgroundColor = badgeBg,
-                            contentColor = badgeText,
-                        )
-                        if (note.isPinned) {
-                            Icon(
-                                imageVector = Icons.Filled.PushPin,
-                                contentDescription = "Pinned",
-                                tint = contentColor,
-                                modifier = Modifier.size(17.dp),
-                            )
                         }
                     }
                     Text(
@@ -128,46 +149,51 @@ fun NoteCard(
                     )
                 }
 
-                if (note.hasChecklist && note.checklist.isNotEmpty()) {
-                    val previewItems = note.checklist.take(if (wideLayout) 3 else 2)
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        previewItems.forEach { item ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = if (item.checked) {
-                                        Icons.Outlined.CheckBox
-                                    } else {
-                                        Icons.Outlined.CheckBoxOutlineBlank
-                                    },
-                                    contentDescription = null,
-                                    tint = contentColor,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = item.text,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        textDecoration = if (item.checked) {
-                                            TextDecoration.LineThrough
-                                        } else TextDecoration.None
-                                    ),
-                                    color = if (item.checked) contentColor.copy(alpha = 0.72f) else contentColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                if (blocks.isNotEmpty()) {
+                    val maxPreviewBlocks = if (wideLayout) 5 else 3
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        blocks.take(maxPreviewBlocks).forEach { block ->
+                            when (block) {
+                                is NoteBlock.TaskLine -> {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (block.checked) {
+                                                Icons.Outlined.CheckBox
+                                            } else {
+                                                Icons.Outlined.CheckBoxOutlineBlank
+                                            },
+                                            contentDescription = null,
+                                            tint = contentColor,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = block.text.ifBlank { " " },
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                textDecoration = if (block.checked) {
+                                                    TextDecoration.LineThrough
+                                                } else TextDecoration.None
+                                            ),
+                                            color = if (block.checked) contentColor.copy(alpha = 0.72f) else contentColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                is NoteBlock.TextLine -> {
+                                    Text(
+                                        text = block.text,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = contentColor,
+                                        maxLines = if (wideLayout) 2 else 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
-                } else if (note.body.isNotBlank()) {
-                    Text(
-                        text = note.body,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = contentColor,
-                        maxLines = if (wideLayout) 3 else 4,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
             }
 
@@ -179,9 +205,9 @@ fun NoteCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val timeText = TimeFormatter.formatRelative(note.trashedAt ?: note.updatedAt)
-                    if (note.hasChecklist && note.checklist.isNotEmpty()) {
+                    if (note.hasChecklist) {
                         Text(
-                            text = "${note.checklistDoneCount}/${note.checklist.size} done",
+                            text = "${note.checklistDoneCount}/${note.checklistTotalCount} done",
                             style = MaterialTheme.typography.labelSmall,
                             color = metaColor,
                         )

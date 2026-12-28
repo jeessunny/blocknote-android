@@ -6,22 +6,17 @@ import androidx.lifecycle.viewModelScope
 import com.blocknote.app.data.model.LayoutMode
 import com.blocknote.app.data.model.Note
 import com.blocknote.app.data.prefs.SettingsDataSource
-import com.blocknote.app.data.repository.BUILT_IN_TAGS
 import com.blocknote.app.data.repository.NotesDataSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 enum class HomeFilterKey(val slug: String, val label: String) {
     ALL("all", "ALL"),
     PINNED("pinned", "PINNED"),
-    WORK("work", "WORK"),
-    LIST("list", "LISTS"),
-    IDEAS("ideas", "IDEAS"),
 }
 
 data class HomeUiState(
@@ -31,7 +26,7 @@ data class HomeUiState(
     val totalActiveCount: Int = 0,
     val pinnedNotes: List<Note> = emptyList(),
     val recentNotes: List<Note> = emptyList(),
-    val customTags: List<String> = emptyList(),
+    val availableTags: List<String> = emptyList(),
     val archivedCount: Int = 0,
     val trashedCount: Int = 0,
     val isLoaded: Boolean = false,
@@ -42,7 +37,6 @@ data class HomeUiState(
 private data class HomeFilterState(
     val query: String = "",
     val filter: String = HomeFilterKey.ALL.slug,
-    val listModeOverride: Boolean? = null,
 )
 
 class HomeViewModel(
@@ -54,24 +48,20 @@ class HomeViewModel(
 
     val uiState: StateFlow<HomeUiState> = combine(
         notesRepo.observeActiveNotes(),
-        notesRepo.observeCustomTags(),
+        notesRepo.observeTags(),
         notesRepo.observeArchivedCount(),
         notesRepo.observeTrashedCount(),
         combine(filterState, settingsRepo.settings) { f, s -> f to s },
-    ) { allActive, customTags, archivedCount, trashedCount, (f, settings) ->
-        val effectiveListMode = f.listModeOverride ?: (settings.defaultLayout == LayoutMode.LIST)
+    ) { allActive, dbTags, archivedCount, trashedCount, (f, settings) ->
+        val isListMode = settings.defaultLayout == LayoutMode.LIST
         val trimmedQuery = f.query.trim().lowercase()
         val tagQuery = trimmedQuery.removePrefix("#")
 
-        // Ensure custom tags referenced on active notes appear even if DB tag table wasn't populated
-        val mergedTags = (customTags + allActive.map { it.normalizedTag }
-            .filter { it !in BUILT_IN_TAGS })
-            .distinct()
-
-        // If user deleted the active custom filter tag, fall back gracefully to ALL
+        // If user deleted the active tag in Settings, fall back cleanly to ALL
         val validFilter = if (
-            f.filter in HomeFilterKey.entries.map { it.slug } ||
-            mergedTags.any { it.equals(f.filter, ignoreCase = true) }
+            f.filter == HomeFilterKey.ALL.slug ||
+            f.filter == HomeFilterKey.PINNED.slug ||
+            dbTags.any { it.equals(f.filter, ignoreCase = true) }
         ) f.filter else HomeFilterKey.ALL.slug
 
         val filtered = allActive.filter { note ->
@@ -83,12 +73,11 @@ class HomeViewModel(
             val matchesQuery = if (trimmedQuery.isEmpty()) {
                 true
             } else if (trimmedQuery.startsWith("#")) {
-                note.normalizedTag.lowercase().contains(tagQuery)
+                note.hasTag && note.normalizedTag.lowercase().contains(tagQuery)
             } else {
                 note.title.lowercase().contains(trimmedQuery) ||
                     note.body.lowercase().contains(trimmedQuery) ||
-                    note.normalizedTag.lowercase().contains(trimmedQuery) ||
-                    note.checklist.any { it.text.lowercase().contains(trimmedQuery) }
+                    (note.hasTag && note.normalizedTag.lowercase().contains(trimmedQuery))
             }
             matchesFilter && matchesQuery
         }
@@ -99,11 +88,11 @@ class HomeViewModel(
         HomeUiState(
             searchQuery = f.query,
             activeFilter = validFilter,
-            isListMode = effectiveListMode,
+            isListMode = isListMode,
             totalActiveCount = allActive.size,
             pinnedNotes = pinned,
             recentNotes = recent,
-            customTags = mergedTags,
+            availableTags = dbTags,
             archivedCount = archivedCount,
             trashedCount = trashedCount,
             isLoaded = true,
@@ -118,10 +107,6 @@ class HomeViewModel(
         filterState.value = filterState.value.copy(query = query)
     }
 
-    fun onClearSearch() {
-        filterState.value = filterState.value.copy(query = "")
-    }
-
     fun onSelectFilter(filterSlug: String) {
         filterState.value = filterState.value.copy(filter = filterSlug.lowercase())
     }
@@ -132,49 +117,8 @@ class HomeViewModel(
 
     fun onToggleLayoutMode() {
         viewModelScope.launch {
-            val current = uiState.value.isListMode
-            val next = !current
-            filterState.value = filterState.value.copy(listModeOverride = next)
-            settingsRepo.setDefaultLayout(if (next) LayoutMode.LIST else LayoutMode.GRID)
-        }
-    }
-
-    fun onTogglePin(note: Note) {
-        viewModelScope.launch {
-            notesRepo.setPinned(note.id, !note.isPinned)
-        }
-    }
-
-    fun onArchiveNote(note: Note) {
-        viewModelScope.launch {
-            notesRepo.setArchived(note.id, true)
-        }
-    }
-
-    fun onRestoreFromArchive(noteId: String) {
-        viewModelScope.launch {
-            notesRepo.setArchived(noteId, false)
-        }
-    }
-
-    fun onTrashNote(note: Note) {
-        viewModelScope.launch {
-            notesRepo.moveToTrash(note.id)
-        }
-    }
-
-    fun onRestoreFromTrash(noteId: String) {
-        viewModelScope.launch {
-            notesRepo.restoreFromTrash(noteId)
-        }
-    }
-
-    fun syncDefaultLayoutIfUnset() {
-        viewModelScope.launch {
-            val settings = settingsRepo.settings.first()
-            filterState.value = filterState.value.copy(
-                listModeOverride = settings.defaultLayout == LayoutMode.LIST
-            )
+            val next = if (uiState.value.isListMode) LayoutMode.GRID else LayoutMode.LIST
+            settingsRepo.setDefaultLayout(next)
         }
     }
 

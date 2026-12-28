@@ -1,11 +1,15 @@
 package com.blocknote.app
 
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import app.cash.turbine.test
+import com.blocknote.app.data.model.LayoutMode
 import com.blocknote.app.data.model.Note
 import com.blocknote.app.data.model.NoteColor
 import com.blocknote.app.ui.editor.EditorViewModel
 import com.blocknote.app.ui.home.HomeFilterKey
 import com.blocknote.app.ui.home.HomeViewModel
+import com.blocknote.app.ui.settings.SettingsViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -35,71 +39,105 @@ class ViewModelsTest {
     }
 
     @Test
-    fun homeViewModelFiltersByChipAndHashTagQuery() = runTest {
+    fun homeViewModelSyncsLayoutAndDeletableStarterTags() = runTest {
         val seed = listOf(
-            Note(id = "1", title = "Sprint Plan", body = "Ship v2.4", tag = "WORK", isPinned = true),
-            Note(id = "2", title = "Design Notes", body = "Neo brutalist cards", tag = "DESIGN", color = NoteColor.SKY),
-            Note(id = "3", title = "Book List", body = "Read more", tag = "IDEAS", isFullWidth = true),
+            Note(id = "1", title = "Sprint Plan", body = "Ship v0.1.0", tag = "WORK", isPinned = true),
+            Note(id = "2", title = "Untagged Draft", body = "Mixed ideas", tag = "", color = NoteColor.SKY),
         )
-        val repo = FakeNotesDataSource(seed)
+        val repo = FakeNotesDataSource(seed, initialTags = listOf("WORK", "LIST", "IDEAS"))
         val settings = FakeSettingsDataSource()
-        val vm = HomeViewModel(repo, settings)
+        val homeVm = HomeViewModel(repo, settings)
+        val settingsVm = SettingsViewModel(repo, settings)
 
-        vm.uiState.test {
-            awaitItem() // initial empty
+        homeVm.uiState.test {
+            awaitItem() // initial
             val loaded = awaitItem()
-            assertEquals(3, loaded.totalActiveCount)
-            assertEquals(1, loaded.pinnedNotes.size)
-            assertEquals(2, loaded.recentNotes.size)
+            assertEquals(2, loaded.totalActiveCount)
+            assertEquals(listOf("WORK", "LIST", "IDEAS"), loaded.availableTags)
 
-            vm.onSelectFilter(HomeFilterKey.PINNED.slug)
-            val pinnedOnly = awaitItem()
-            assertEquals(1, pinnedOnly.pinnedNotes.size)
-            assertEquals(0, pinnedOnly.recentNotes.size)
+            // Deleting starter tag WORK removes it from Home and falls back filter cleanly
+            homeVm.onSelectFilter("work")
+            assertEquals("work", awaitItem().activeFilter)
+            settingsVm.onDeleteTag("WORK")
+            advanceUntilIdle()
+            val afterDelete = awaitItem()
+            assertFalse("WORK" in afterDelete.availableTags)
+            assertEquals(HomeFilterKey.ALL.slug, afterDelete.activeFilter)
 
-            vm.onSelectFilter(HomeFilterKey.ALL.slug)
-            awaitItem()
-            vm.onSearchQueryChange("#design")
-            val tagMatch = awaitItem()
-            assertEquals(1, tagMatch.recentNotes.size)
-            assertEquals("Design Notes", tagMatch.recentNotes.first().title)
-
-            vm.onToggleLayoutMode()
-            val listMode = awaitItem()
-            assertTrue(listMode.isListMode)
-            // Toggling back restores grid mode cleanly while keeping full-width metadata intact
-            vm.onToggleLayoutMode()
-            val gridAgain = awaitItem()
-            assertFalse(gridAgain.isListMode)
+            // Changing default layout in Settings immediately updates Home layout
+            settings.setDefaultLayout(LayoutMode.LIST)
+            assertTrue(awaitItem().isListMode)
             cancelAndIgnoreRemainingEvents()
         }
     }
 
     @Test
-    fun editorViewModelConvertsTextToChecklistAndSaves() = runTest {
+    fun editorStartsUntaggedSupportsInlineSelectionTodoAndTagClear() = runTest {
         val repo = FakeNotesDataSource()
         val settings = FakeSettingsDataSource()
         val vm = EditorViewModel(noteIdArg = null, notesRepo = repo, settingsRepo = settings)
 
         vm.uiState.test {
             awaitItem() // initial
-            awaitItem() // loaded new note
+            val newNote = awaitItem()
+            assertEquals("", newNote.tag) // No automatic tag!
 
-            vm.onTitleChange("Packing")
+            // Selecting a tag applies it; tapping again clears it
+            vm.onTagToggle("WORK")
+            assertEquals("WORK", awaitItem().tag)
+            vm.onTagToggle("WORK")
+            assertEquals("", awaitItem().tag)
+
+            // Inline mixed text + checklist selection toggle
+            val fullText = "Notes intro\nBuy coffee\nWrite tests\nSummary"
+            val start = fullText.indexOf("Buy coffee")
+            val end = fullText.indexOf("Write tests") + "Write tests".length
+            vm.onTitleChange("Mixed Note")
             awaitItem()
-            vm.onBodyChange("Passport\n- Charger\n* Camera")
+            vm.onBodyValueChange(TextFieldValue(fullText, TextRange(start, end)))
             awaitItem()
-            vm.onToggleChecklistMode()
-            val checklistState = awaitItem()
-            assertTrue(checklistState.isChecklistMode)
-            assertEquals(3, checklistState.checklist.size)
-            assertEquals("Charger", checklistState.checklist[1].text)
+            vm.onToggleTodoForSelection()
+            val toggled = awaitItem()
+            assertEquals(
+                "Notes intro\n[ ] Buy coffee\n[ ] Write tests\nSummary",
+                toggled.bodyValue.text,
+            )
+            assertEquals(0, toggled.doneCount)
+            assertEquals(2, toggled.totalTaskCount)
+
+            // Tapping checkbox toggles individual line cleanly
+            vm.onToggleCheckboxAtLine(1)
+            val checked = awaitItem()
+            assertEquals(1, checked.doneCount)
+            assertEquals(2, checked.totalTaskCount)
 
             vm.persistIfNeeded()
             advanceUntilIdle()
-            val saved = repo.getNoteById(checklistState.noteId)
-            assertEquals("Packing", saved?.title)
-            assertEquals(3, saved?.checklist?.size)
+            val saved = repo.getNoteById(checked.noteId)
+            assertEquals("", saved?.tag)
+            assertEquals(1, saved?.checklistDoneCount)
+            assertEquals(2, saved?.checklistTotalCount)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun editorIgnoresEditsWhenNoteIsTrashed() = runTest {
+        val trashed = Note(id = "t1", title = "Old Note", body = "Keep me", isTrashed = true)
+        val repo = FakeNotesDataSource(listOf(trashed))
+        val settings = FakeSettingsDataSource()
+        val vm = EditorViewModel(noteIdArg = "t1", notesRepo = repo, settingsRepo = settings)
+
+        vm.uiState.test {
+            awaitItem() // initial
+            val loaded = awaitItem()
+            assertEquals("Old Note", loaded.title)
+            assertEquals("Keep me", loaded.body)
+
+            vm.onTitleChange("Should Not Change")
+            vm.onBodyValueChange(TextFieldValue("Mutated"))
+            advanceUntilIdle()
+            expectNoEvents()
             cancelAndIgnoreRemainingEvents()
         }
     }

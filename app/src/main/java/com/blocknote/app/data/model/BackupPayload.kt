@@ -4,9 +4,9 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class BackupPayload(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val exportedAt: Long = System.currentTimeMillis(),
-    val appVersion: String = "2.4.0",
+    val appVersion: String = "0.1.0",
     val notes: List<Note> = emptyList(),
     val customTags: List<String> = emptyList(),
 )

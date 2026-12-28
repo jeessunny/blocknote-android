@@ -18,7 +18,7 @@ import kotlinx.coroutines.launch
 
 data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
-    val customTags: List<String> = emptyList(),
+    val tags: List<String> = emptyList(),
     val activeCount: Int = 0,
     val archivedCount: Int = 0,
     val trashedCount: Int = 0,
@@ -34,14 +34,14 @@ class SettingsViewModel(
 
     val uiState: StateFlow<SettingsUiState> = combine(
         settingsRepo.settings,
-        notesRepo.observeCustomTags(),
+        notesRepo.observeTags(),
         notesRepo.observeActiveNotes(),
         notesRepo.observeArchivedCount(),
         combine(notesRepo.observeTrashedCount(), statusMessage) { t, m -> t to m },
-    ) { settings, customTags, activeNotes, archivedCount, (trashedCount, message) ->
+    ) { settings, tags, activeNotes, archivedCount, (trashedCount, message) ->
         SettingsUiState(
             settings = settings,
-            customTags = customTags,
+            tags = tags,
             activeCount = activeNotes.size,
             archivedCount = archivedCount,
             trashedCount = trashedCount,
@@ -69,16 +69,16 @@ class SettingsViewModel(
         viewModelScope.launch { settingsRepo.setConfirmBeforeDelete(enabled) }
     }
 
-    fun onAddCustomTag(raw: String) {
+    fun onAddTag(raw: String) {
         viewModelScope.launch {
-            val added = notesRepo.addCustomTag(raw)
+            val added = notesRepo.addTag(raw)
             statusMessage.value = if (added != null) "Added #$added" else "Tag already exists or empty"
         }
     }
 
-    fun onDeleteCustomTag(tag: String) {
+    fun onDeleteTag(tag: String) {
         viewModelScope.launch {
-            notesRepo.deleteCustomTag(tag)
+            notesRepo.deleteTag(tag)
             statusMessage.value = "Removed #$tag"
         }
     }
@@ -95,10 +95,10 @@ class SettingsViewModel(
         }
     }
 
-    fun onResetDemoNotes() {
+    fun onResetWelcomeNote() {
         viewModelScope.launch {
             notesRepo.resetDemoNotes()
-            statusMessage.value = "Demo notes restored"
+            statusMessage.value = "Welcome note restored"
         }
     }
 

@@ -7,6 +7,7 @@ import com.blocknote.app.data.local.SeedData
 import com.blocknote.app.data.model.BackupPayload
 import com.blocknote.app.data.model.Note
 import com.blocknote.app.data.prefs.SettingsDataSource
+import com.blocknote.app.util.NoteBodyParser
 import com.blocknote.app.util.WordCounter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -14,15 +15,13 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-val BUILT_IN_TAGS = listOf("WORK", "LIST", "IDEAS")
-
 interface NotesDataSource {
     fun observeActiveNotes(): Flow<List<Note>>
     fun observeArchivedNotes(): Flow<List<Note>>
     fun observeTrashedNotes(): Flow<List<Note>>
     fun observeArchivedCount(): Flow<Int>
     fun observeTrashedCount(): Flow<Int>
-    fun observeCustomTags(): Flow<List<String>>
+    fun observeTags(): Flow<List<String>>
     suspend fun ensureSeeded()
     suspend fun getNoteById(id: String): Note?
     suspend fun saveNote(note: Note)
@@ -32,8 +31,8 @@ interface NotesDataSource {
     suspend fun restoreFromTrash(id: String)
     suspend fun deleteNoteForever(id: String)
     suspend fun emptyTrash()
-    suspend fun addCustomTag(rawTag: String): String?
-    suspend fun deleteCustomTag(tag: String)
+    suspend fun addTag(rawTag: String): String?
+    suspend fun deleteTag(tag: String)
     suspend fun exportBackupJson(): String
     suspend fun importBackupJson(json: String): Result<Int>
     suspend fun resetDemoNotes()
@@ -63,15 +62,27 @@ class NotesRepository(
 
     override fun observeTrashedCount(): Flow<Int> = dao.observeTrashedCount()
 
-    override fun observeCustomTags(): Flow<List<String>> = dao.observeCustomTags()
+    override fun observeTags(): Flow<List<String>> = dao.observeCustomTags()
 
     override suspend fun ensureSeeded() {
-        val alreadySeeded = settings.hasSeededDatabase.first()
-        if (!alreadySeeded && dao.countAllNotes() == 0) {
+        val notesSeeded = settings.hasSeededDatabase.first()
+        if (!notesSeeded && dao.countAllNotes() == 0) {
             dao.upsertNotes(SeedData.buildInitialNotes().map(NoteEntity::fromDomain))
+        }
+        if (!notesSeeded) {
             settings.markDatabaseSeeded()
-        } else if (!alreadySeeded) {
-            settings.markDatabaseSeeded()
+        }
+
+        // Seed WORK, LIST, IDEAS once into DB so users can freely delete them in Settings
+        val tagsSeeded = settings.hasSeededTags.first()
+        if (!tagsSeeded) {
+            val baseTime = System.currentTimeMillis()
+            dao.insertTags(
+                SeedData.DEFAULT_TAGS.mapIndexed { idx, name ->
+                    CustomTagEntity(name = name, createdAt = baseTime + idx)
+                }
+            )
+            settings.markTagsSeeded()
         }
     }
 
@@ -79,19 +90,21 @@ class NotesRepository(
 
     override suspend fun saveNote(note: Note) {
         val normalizedTag = Note.normalizeTag(note.tag)
-        val isChecklist = note.isChecklistMode || note.checklist.isNotEmpty()
+        val mergedBody = NoteBodyParser.mergeLegacyChecklist(note.body, note.checklist)
+        val hasInlineTasks = NoteBodyParser.countTasks(mergedBody).second > 0
         val computedWords = WordCounter.countWords(
             title = note.title,
-            body = note.body,
-            checklist = note.checklist,
+            body = mergedBody,
         )
         val toSave = note.copy(
+            body = mergedBody,
+            checklist = emptyList(),
             tag = normalizedTag,
-            isChecklistMode = isChecklist,
+            isChecklistMode = hasInlineTasks,
             wordCount = computedWords,
         )
         dao.upsertNote(NoteEntity.fromDomain(toSave))
-        if (normalizedTag !in BUILT_IN_TAGS) {
+        if (normalizedTag.isNotEmpty()) {
             dao.insertTag(CustomTagEntity(name = normalizedTag))
         }
     }
@@ -120,15 +133,17 @@ class NotesRepository(
         dao.emptyTrash()
     }
 
-    override suspend fun addCustomTag(rawTag: String): String? {
-        val cleaned = rawTag.trim().removePrefix("#").trim().uppercase()
-        if (cleaned.isEmpty() || cleaned in BUILT_IN_TAGS) return null
+    override suspend fun addTag(rawTag: String): String? {
+        val cleaned = Note.normalizeTag(rawTag)
+        if (cleaned.isEmpty()) return null
+        val existing = dao.getCustomTagsOnce()
+        if (existing.any { it.equals(cleaned, ignoreCase = true) }) return null
         dao.insertTag(CustomTagEntity(name = cleaned))
         return cleaned
     }
 
-    override suspend fun deleteCustomTag(tag: String) {
-        dao.deleteTag(tag.trim().uppercase())
+    override suspend fun deleteTag(tag: String) {
+        dao.deleteTag(Note.normalizeTag(tag))
     }
 
     override suspend fun exportBackupJson(): String {
@@ -143,22 +158,26 @@ class NotesRepository(
         val payload = jsonCodec.decodeFromString<BackupPayload>(json)
         val entities = payload.notes.map { note ->
             val normalized = Note.normalizeTag(note.tag)
+            val mergedBody = NoteBodyParser.mergeLegacyChecklist(note.body, note.checklist)
+            val hasInlineTasks = NoteBodyParser.countTasks(mergedBody).second > 0
             NoteEntity.fromDomain(
                 note.copy(
+                    body = mergedBody,
+                    checklist = emptyList(),
+                    isChecklistMode = hasInlineTasks,
                     tag = normalized,
-                    wordCount = if (note.wordCount > 0) note.wordCount
-                    else WordCounter.countWords(note.title, note.body, note.checklist)
+                    wordCount = WordCounter.countWords(note.title, mergedBody),
                 )
             )
         }
         dao.upsertNotes(entities)
-        val customTags = (payload.customTags + entities.map { it.tag })
-            .map { it.trim().removePrefix("#").uppercase() }
-            .filter { it.isNotEmpty() && it !in BUILT_IN_TAGS }
+        val importedTags = (payload.customTags + entities.map { it.tag })
+            .map { Note.normalizeTag(it) }
+            .filter { it.isNotEmpty() }
             .distinct()
             .map { CustomTagEntity(name = it) }
-        if (customTags.isNotEmpty()) {
-            dao.insertTags(customTags)
+        if (importedTags.isNotEmpty()) {
+            dao.insertTags(importedTags)
         }
         entities.size
     }
@@ -166,6 +185,12 @@ class NotesRepository(
     override suspend fun resetDemoNotes() {
         dao.clearAllNotes()
         dao.clearAllTags()
+        val baseTime = System.currentTimeMillis()
+        dao.insertTags(
+            SeedData.DEFAULT_TAGS.mapIndexed { idx, name ->
+                CustomTagEntity(name = name, createdAt = baseTime + idx)
+            }
+        )
         dao.upsertNotes(SeedData.buildInitialNotes().map(NoteEntity::fromDomain))
     }
 }

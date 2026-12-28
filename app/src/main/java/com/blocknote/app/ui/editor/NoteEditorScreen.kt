@@ -10,23 +10,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -36,10 +33,8 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.Checklist
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Inventory2
-import androidx.compose.material.icons.automirrored.outlined.Notes
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.Unarchive
@@ -58,10 +53,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.blocknote.app.data.model.NoteColor
 import com.blocknote.app.ui.components.BrutalBadge
@@ -71,24 +78,71 @@ import com.blocknote.app.ui.components.BrutalConfirmDialog
 import com.blocknote.app.ui.components.BrutalIconButton
 import com.blocknote.app.ui.components.BrutalSurface
 import com.blocknote.app.ui.theme.BlockNoteThemeTokens
+import com.blocknote.app.ui.theme.SourceCodePro
+import com.blocknote.app.util.NoteBodyParser
 import com.blocknote.app.util.TimeFormatter
+import kotlin.math.roundToInt
+
+/**
+ * Keeps character offsets 1:1 with the raw note text so native Android text selection handles
+ * work seamlessly across both normal text and inline to-do items.
+ * Visually hides `[ ] ` / `[x] ` prefixes (reserved width for clickable checkbox overlay)
+ * and strikes through completed task lines.
+ */
+private class InlineTaskVisualTransformation(
+    private val contentColor: Color,
+    private val monoFamily: FontFamily,
+) : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        val raw = text.text
+        val annotated = buildAnnotatedString {
+            append(raw)
+            val lines = raw.split('\n')
+            var offset = 0
+            for (line in lines) {
+                val pLen = NoteBodyParser.taskPrefixLength(line)
+                if (pLen > 0) {
+                    // Reserve crisp space (~24dp) for the interactive checkbox overlay
+                    addStyle(
+                        style = SpanStyle(
+                            color = Color.Transparent,
+                            fontFamily = monoFamily,
+                            fontSize = if (pLen == 6) 6.5.sp else 10.sp,
+                        ),
+                        start = offset,
+                        end = (offset + pLen).coerceAtMost(raw.length),
+                    )
+                    if (NoteBodyParser.isCheckedLine(line) && line.length > pLen) {
+                        addStyle(
+                            style = SpanStyle(
+                                color = contentColor.copy(alpha = 0.62f),
+                                textDecoration = TextDecoration.LineThrough,
+                            ),
+                            start = offset + pLen,
+                            end = offset + line.length,
+                        )
+                    }
+                }
+                offset += line.length + 1
+            }
+        }
+        return TransformedText(annotated, OffsetMapping.Identity)
+    }
+}
 
 @Composable
 fun NoteEditorScreen(
     uiState: EditorUiState,
     onBack: () -> Unit,
     onTitleChange: (String) -> Unit,
-    onBodyChange: (String) -> Unit,
+    onBodyValueChange: (TextFieldValue) -> Unit,
     onColorChange: (NoteColor) -> Unit,
-    onTagChange: (String) -> Unit,
+    onTagToggle: (String) -> Unit,
     onAddCustomTag: (String) -> Unit,
     onTogglePin: () -> Unit,
     onToggleFullWidth: () -> Unit,
-    onToggleChecklistMode: () -> Unit,
-    onAddChecklistItem: () -> Unit,
-    onUpdateChecklistItemText: (String, String) -> Unit,
-    onToggleChecklistItem: (String) -> Unit,
-    onRemoveChecklistItem: (String) -> Unit,
+    onToggleTodoForSelection: () -> Unit,
+    onToggleCheckboxAtLine: (Int) -> Unit,
     onSaveNow: (onComplete: () -> Unit) -> Unit,
     onArchive: () -> Unit,
     onTrash: () -> Unit,
@@ -97,14 +151,27 @@ fun NoteEditorScreen(
     onPersistOnExit: () -> Unit,
 ) {
     val palette = BlockNoteThemeTokens.palette
+    val density = LocalDensity.current
     val cardBg = palette.noteBackground(uiState.color)
     val contentColor = palette.noteContent(uiState.color)
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showNewTagDialog by remember { mutableStateOf(false) }
     var newTagDraft by remember { mutableStateOf("") }
+    var isExiting by remember { mutableStateOf(false) }
+    var bodyTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+
+    val taskTransformation = remember(contentColor) {
+        InlineTaskVisualTransformation(contentColor = contentColor, monoFamily = SourceCodePro)
+    }
+    val taskSpans = remember(uiState.bodyValue.text) {
+        NoteBodyParser.findTaskLineSpans(uiState.bodyValue.text)
+    }
 
     val navigateBackWithSave = {
-        onSaveNow { onBack() }
+        if (!isExiting) {
+            isExiting = true
+            onSaveNow { onBack() }
+        }
     }
 
     BackHandler(onBack = navigateBackWithSave)
@@ -142,9 +209,13 @@ fun NoteEditorScreen(
                             contentColor = palette.onSurface,
                         )
                         BrutalBadge(
-                            text = uiState.saveStatusText,
-                            backgroundColor = if (uiState.isDirty) palette.noteButter else palette.badgeBg,
-                            contentColor = if (uiState.isDirty) palette.onNoteButter else palette.badgeText,
+                            text = if (uiState.isTrashed) "Trashed" else uiState.saveStatusText,
+                            backgroundColor = if (uiState.isDirty && !uiState.isTrashed) {
+                                palette.noteButter
+                            } else palette.badgeBg,
+                            contentColor = if (uiState.isDirty && !uiState.isTrashed) {
+                                palette.onNoteButter
+                            } else palette.badgeText,
                         )
                     }
                     Row(
@@ -208,7 +279,7 @@ fun NoteEditorScreen(
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    // Color swatches + checklist/width toggles
+                    // Color swatches + selection-based to-do toggle & card width toggle
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -231,7 +302,7 @@ fun NoteEditorScreen(
                                             color = palette.outline,
                                             shape = CircleShape,
                                         )
-                                        .clickable { onColorChange(color) },
+                                        .clickable(enabled = !uiState.isTrashed) { onColorChange(color) },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     if (selected) {
@@ -246,29 +317,37 @@ fun NoteEditorScreen(
                             }
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            BrutalIconButton(
-                                icon = if (uiState.isChecklistMode) Icons.AutoMirrored.Outlined.Notes else Icons.Outlined.Checklist,
-                                contentDescription = if (uiState.isChecklistMode) "Switch to text note" else "Switch to checklist",
-                                onClick = onToggleChecklistMode,
-                                containerColor = if (uiState.isChecklistMode) palette.noteMint else palette.surfaceElevated,
-                                contentColor = if (uiState.isChecklistMode) palette.onNoteMint else palette.onSurface,
-                                size = 34.dp,
-                                iconSize = 18.dp,
-                                cornerRadius = 6.dp,
-                                shadowOffset = 2.dp,
-                            )
-                            BrutalIconButton(
-                                icon = Icons.Outlined.WidthFull,
-                                contentDescription = "Toggle full-width card on Home grid",
-                                onClick = onToggleFullWidth,
-                                containerColor = if (uiState.isFullWidth) palette.noteButter else palette.surfaceElevated,
-                                contentColor = if (uiState.isFullWidth) palette.onNoteButter else palette.onSurface,
-                                size = 34.dp,
-                                iconSize = 18.dp,
-                                cornerRadius = 6.dp,
-                                shadowOffset = 2.dp,
-                            )
+                        if (!uiState.isTrashed) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                // Turns selected line(s) (or current cursor line) into inline to-do items
+                                BrutalIconButton(
+                                    icon = Icons.Outlined.Checklist,
+                                    contentDescription = "Toggle to-do checkbox for selected lines",
+                                    onClick = onToggleTodoForSelection,
+                                    containerColor = palette.noteMint,
+                                    contentColor = palette.onNoteMint,
+                                    size = 34.dp,
+                                    iconSize = 18.dp,
+                                    cornerRadius = 6.dp,
+                                    shadowOffset = 2.dp,
+                                )
+                                // Toggles full-width card span vs half-width 2-column card on the Home grid
+                                BrutalIconButton(
+                                    icon = Icons.Outlined.WidthFull,
+                                    contentDescription = if (uiState.isFullWidth) {
+                                        "Home card width: Full width (tap for half width)"
+                                    } else {
+                                        "Home card width: Half width (tap for full width)"
+                                    },
+                                    onClick = onToggleFullWidth,
+                                    containerColor = if (uiState.isFullWidth) palette.noteButter else palette.surfaceElevated,
+                                    contentColor = if (uiState.isFullWidth) palette.onNoteButter else palette.onSurface,
+                                    size = 34.dp,
+                                    iconSize = 18.dp,
+                                    cornerRadius = 6.dp,
+                                    shadowOffset = 2.dp,
+                                )
+                            }
                         }
                     }
 
@@ -278,8 +357,8 @@ fun NoteEditorScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val meta = if (uiState.isChecklistMode) {
-                            "${uiState.doneCount}/${uiState.checklist.size} DONE · ${uiState.wordCount} WORDS"
+                        val meta = if (uiState.hasTasks) {
+                            "${uiState.doneCount}/${uiState.totalTaskCount} DONE · ${uiState.wordCount} WORDS"
                         } else {
                             "${uiState.wordCount} WORDS"
                         }
@@ -315,14 +394,14 @@ fun NoteEditorScreen(
                     contentPadding = PaddingValues(12.dp),
                 ) {
                     Text(
-                        text = "This note is in Trash. Restore it to keep editing normally.",
+                        text = "This note is in Trash and is read-only. Restore it to edit.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.onErrorContainer,
                     )
                 }
             }
 
-            // Tag selector strip
+            // Optional tag selector strip (tap active tag again to clear it!)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -335,18 +414,20 @@ fun NoteEditorScreen(
                     BrutalChip(
                         label = tag,
                         selected = uiState.tag.equals(tag, ignoreCase = true),
-                        onClick = { onTagChange(tag) },
+                        onClick = { if (!uiState.isTrashed) onTagToggle(tag) },
                     )
                 }
-                BrutalChip(
-                    label = "TAG",
-                    selected = false,
-                    onClick = {
-                        newTagDraft = ""
-                        showNewTagDialog = true
-                    },
-                    leadingIcon = Icons.Outlined.Add,
-                )
+                if (!uiState.isTrashed) {
+                    BrutalChip(
+                        label = "TAG",
+                        selected = false,
+                        onClick = {
+                            newTagDraft = ""
+                            showNewTagDialog = true
+                        },
+                        leadingIcon = Icons.Outlined.Add,
+                    )
+                }
             }
 
             // Main tactile note canvas card
@@ -373,6 +454,7 @@ fun NoteEditorScreen(
                         BasicTextField(
                             value = uiState.title,
                             onValueChange = onTitleChange,
+                            readOnly = uiState.isTrashed,
                             textStyle = MaterialTheme.typography.headlineLarge.copy(color = contentColor),
                             cursorBrush = SolidColor(contentColor),
                             modifier = Modifier.fillMaxWidth(),
@@ -381,103 +463,83 @@ fun NoteEditorScreen(
 
                     HorizontalDivider(thickness = 1.5.dp, color = contentColor.copy(alpha = 0.85f))
 
-                    if (uiState.isChecklistMode) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            uiState.checklist.forEach { item ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = if (item.checked) {
-                                            Icons.Outlined.CheckBox
-                                        } else {
-                                            Icons.Outlined.CheckBoxOutlineBlank
-                                        },
-                                        contentDescription = if (item.checked) "Uncheck item" else "Check item",
-                                        tint = contentColor,
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .clickable { onToggleChecklistItem(item.id) },
-                                    )
-                                    Box(modifier = Modifier.weight(1f)) {
-                                        if (item.text.isEmpty()) {
-                                            Text(
-                                                text = "List item...",
-                                                style = MaterialTheme.typography.bodyLarge,
-                                                color = contentColor.copy(alpha = 0.45f),
-                                            )
-                                        }
-                                        BasicTextField(
-                                            value = item.text,
-                                            onValueChange = { onUpdateChecklistItemText(item.id, it) },
-                                            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                                color = if (item.checked) contentColor.copy(alpha = 0.65f) else contentColor,
-                                                textDecoration = if (item.checked) TextDecoration.LineThrough else TextDecoration.None,
-                                            ),
-                                            cursorBrush = SolidColor(contentColor),
-                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                                            keyboardActions = KeyboardActions(onNext = { onAddChecklistItem() }),
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                    }
-                                    Icon(
-                                        imageVector = Icons.Outlined.Close,
-                                        contentDescription = "Remove item",
-                                        tint = contentColor.copy(alpha = 0.7f),
-                                        modifier = Modifier
-                                            .size(20.dp)
-                                            .clickable { onRemoveChecklistItem(item.id) },
-                                    )
-                                }
-                            }
-
-                            Spacer(Modifier.height(4.dp))
-                            BrutalButton(
-                                label = "Add item",
-                                icon = Icons.Outlined.Add,
-                                onClick = onAddChecklistItem,
-                                containerColor = palette.noteWhite,
-                                contentColor = palette.onNoteButter,
-                                shadowOffset = 2.dp,
-                                padding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+                    // Unified mixed text + inline checkbox editor
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 320.dp),
+                    ) {
+                        if (uiState.bodyValue.text.isEmpty()) {
+                            Text(
+                                text = "Write freely — select any line and tap the checklist icon below to turn it into a to-do.",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = contentColor.copy(alpha = 0.45f),
                             )
                         }
-                    } else {
-                        Box(
+
+                        BasicTextField(
+                            value = uiState.bodyValue,
+                            onValueChange = onBodyValueChange,
+                            readOnly = uiState.isTrashed,
+                            visualTransformation = taskTransformation,
+                            onTextLayout = { bodyTextLayout = it },
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = contentColor),
+                            cursorBrush = SolidColor(contentColor),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(320.dp),
-                        ) {
-                            if (uiState.body.isEmpty()) {
-                                Text(
-                                    text = "Start writing your thoughts...",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = contentColor.copy(alpha = 0.45f),
-                                )
+                                .heightIn(min = 320.dp),
+                        )
+
+                        // Interactive Neo-Brutalist checkboxes aligned beside every inline task line
+                        val layoutResult = bodyTextLayout
+                        if (layoutResult != null) {
+                            val iconBoxPx = with(density) { 22.dp.toPx() }
+                            taskSpans.forEach { span ->
+                                if (span.startOffset < layoutResult.layoutInput.text.length) {
+                                    val box = layoutResult.getBoundingBox(span.startOffset)
+                                    val lineIndex = layoutResult.getLineForOffset(span.startOffset)
+                                    val lineTop = layoutResult.getLineTop(lineIndex)
+                                    val lineBottom = layoutResult.getLineBottom(lineIndex)
+                                    val centerY = ((lineTop + lineBottom - iconBoxPx) / 2f).roundToInt()
+                                    val leftX = box.left.roundToInt().coerceAtLeast(0)
+
+                                    Box(
+                                        modifier = Modifier
+                                            .offset { IntOffset(x = leftX, y = centerY) }
+                                            .size(22.dp)
+                                            .clickable(enabled = !uiState.isTrashed) {
+                                                onToggleCheckboxAtLine(span.lineIndex)
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (span.checked) {
+                                                Icons.Outlined.CheckBox
+                                            } else {
+                                                Icons.Outlined.CheckBoxOutlineBlank
+                                            },
+                                            contentDescription = if (span.checked) "Mark incomplete" else "Mark complete",
+                                            tint = if (span.checked) contentColor.copy(alpha = 0.72f) else contentColor,
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                    }
+                                }
                             }
-                            BasicTextField(
-                                value = uiState.body,
-                                onValueChange = onBodyChange,
-                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = contentColor),
-                                cursorBrush = SolidColor(contentColor),
-                                modifier = Modifier.fillMaxSize(),
-                            )
                         }
                     }
                 }
             }
 
-            // Explicit Save button
-            BrutalButton(
-                label = if (uiState.isNewNote) "Create Note" else "Save Changes",
-                icon = Icons.Outlined.Check,
-                onClick = navigateBackWithSave,
-                containerColor = palette.primaryContainer,
-                contentColor = palette.onPrimaryContainer,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            if (!uiState.isTrashed) {
+                BrutalButton(
+                    label = if (uiState.isNewNote) "Create Note" else "Save Changes",
+                    icon = Icons.Outlined.Check,
+                    onClick = navigateBackWithSave,
+                    containerColor = palette.primaryContainer,
+                    contentColor = palette.onPrimaryContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 

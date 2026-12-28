@@ -6,13 +6,13 @@ object WordCounter {
     private val whitespaceRegex = Regex("\\s+")
 
     fun countWords(title: String, body: String, checklist: List<ChecklistItem> = emptyList()): Int {
-        val parts = buildList {
-            if (body.isNotBlank()) add(body)
-            checklist.forEach { if (it.text.isNotBlank()) add(it.text) }
-        }
-        val text = if (parts.isNotEmpty()) parts.joinToString(" ") else title
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return 0
-        return trimmed.split(whitespaceRegex).count { it.isNotEmpty() }
+        val mergedBody = NoteBodyParser.mergeLegacyChecklist(body, checklist)
+        val cleanedBody = mergedBody
+            .split('\n')
+            .joinToString(" ") { line -> NoteBodyParser.stripTaskPrefix(line) }
+            .trim()
+        val text = cleanedBody.ifEmpty { title.trim() }
+        if (text.isEmpty()) return 0
+        return text.split(whitespaceRegex).count { it.isNotEmpty() }
     }
 }

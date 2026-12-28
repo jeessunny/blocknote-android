@@ -16,7 +16,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
@@ -85,6 +86,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -196,19 +198,20 @@ fun HomeScreen(
     var activeNoteWide by remember { mutableStateOf(true) }
     var activeSection by remember { mutableStateOf<String?>(null) }
     var isRearranging by remember { mutableStateOf(false) }
-    var wasAlreadySelecting by remember { mutableStateOf(false) }
-    var selectedByThisGesture by remember { mutableStateOf(false) }
     var grabAnchorX by remember { mutableFloatStateOf(0f) }
     var grabAnchorY by remember { mutableFloatStateOf(0f) }
     var pointerRootX by remember { mutableFloatStateOf(0f) }
     var pointerRootY by remember { mutableFloatStateOf(0f) }
     var overlayWidthPx by remember { mutableFloatStateOf(0f) }
     var overlayHeightPx by remember { mutableFloatStateOf(0f) }
-    var totalDragDistance by remember { mutableFloatStateOf(0f) }
     var lastSwapTimeMs by remember { mutableLongStateOf(0L) }
 
-    // Crisp 8dp threshold so moving a held note triggers rearrange instantly while ignoring tiny tremors
-    val rearrangeSlopPx = with(density) { 8.dp.toPx() }
+    // Two-stage hold timings:
+    // - Hold still past armDelayMs (~350ms) to arm; keep still until ~1.0s (or lift) -> multi-select bar
+    // - Once armed, moving >= 14dp in ANY direction -> instant floating rearrange (no bar flash!)
+    val armDelayMs = 350L
+    val selectHoldWindowMs = 650L
+    val rearrangeSlopPx = with(density) { 14.dp.toPx() }
     val autoScrollEdgePx = with(density) { 104.dp.toPx() }
     val maxAutoScrollStepPx = with(density) { 20.dp.toPx() }
     val swapGapTolerancePx = with(density) { 12.dp.toPx() }
@@ -286,7 +289,6 @@ fun HomeScreen(
     val latestDrawerOpen by rememberUpdatedState(drawerOpen)
     val latestOnStartSelection by rememberUpdatedState(onStartSelection)
     val latestOnToggleSelection by rememberUpdatedState(onToggleSelection)
-    val latestOnClearSelection by rememberUpdatedState(onClearSelection)
     val latestOnReorderSection by rememberUpdatedState(onReorderSection)
 
     LaunchedEffect(uiState.pinnedNotes, uiState.recentNotes, activeSection, isRearranging) {
@@ -362,144 +364,13 @@ fun HomeScreen(
         label = "overlay_tilt",
     )
 
-    // Outer container handles BOTH press-and-hold multi-select AND floating drag-to-arrange.
-    // Because this pointerInput sits OUTSIDE LazyColumn, reordering rows in Grid or List mode
-    // can NEVER unmount the gesture or make the dragged card disappear!
+    // Outer container holds Scaffold + floating top bar + FAB + sidebar drawer.
+    // Card gestures live in an inner Box wrapping ONLY the notes list + floating drag overlay
+    // so touching the FAB, top bar, or drawer never hit-tests cards behind them.
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.background)
-            .onGloballyPositioned { coords ->
-                if (coords.isAttached) {
-                    val b = coords.boundsInRoot()
-                    rootOriginX = b.left
-                    rootOriginY = b.top
-                }
-            }
-            .pointerInput(Unit) {
-                detectDragGesturesAfterLongPress(
-                    onDragStart = { localOffset ->
-                        if (latestDrawerOpen) return@detectDragGesturesAfterLongPress
-                        val startRootX = rootOriginX + localOffset.x
-                        val startRootY = rootOriginY + localOffset.y
-
-                        // Hit-test visible cards in Pinned then Recent sections
-                        val pinnedHit = livePinnedNotes.firstOrNull { n ->
-                            val b = itemBounds[n.id] ?: return@firstOrNull false
-                            startRootX in b.left..b.right && startRootY in b.top..b.bottom
-                        }
-                        val recentHit = if (pinnedHit == null) {
-                            liveRecentNotes.firstOrNull { n ->
-                                val b = itemBounds[n.id] ?: return@firstOrNull false
-                                startRootX in b.left..b.right && startRootY in b.top..b.bottom
-                            }
-                        } else null
-
-                        val hitNote = pinnedHit ?: recentHit ?: return@detectDragGesturesAfterLongPress
-                        val hitSection = if (pinnedHit != null) "pinned" else "recent"
-                        val bounds = itemBounds[hitNote.id] ?: return@detectDragGesturesAfterLongPress
-
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-
-                        activeNote = hitNote
-                        activeNoteWide = latestIsListMode || hitNote.autoFullWidth
-                        activeSection = hitSection
-                        isRearranging = false
-                        totalDragDistance = 0f
-                        grabAnchorX = startRootX - bounds.left
-                        grabAnchorY = startRootY - bounds.top
-                        pointerRootX = startRootX
-                        pointerRootY = startRootY
-                        overlayWidthPx = bounds.width
-                        overlayHeightPx = bounds.height
-
-                        // Immediately show the multi-select top bar on press-and-hold!
-                        wasAlreadySelecting = latestIsSelectionMode
-                        if (!wasAlreadySelecting) {
-                            selectedByThisGesture = true
-                            latestOnStartSelection(hitNote.id)
-                        } else {
-                            selectedByThisGesture = false
-                        }
-                    },
-                    onDrag = { change, dragAmount ->
-                        val dragging = activeNote ?: return@detectDragGesturesAfterLongPress
-                        val section = activeSection ?: return@detectDragGesturesAfterLongPress
-                        change.consume()
-
-                        pointerRootX += dragAmount.x
-                        pointerRootY += dragAmount.y
-                        totalDragDistance += abs(dragAmount.x) + abs(dragAmount.y)
-
-                        // Once user drags past slop, seamlessly switch from multi-select to rearrange!
-                        if (!isRearranging && totalDragDistance >= rearrangeSlopPx) {
-                            isRearranging = true
-                            if (selectedByThisGesture) {
-                                latestOnClearSelection()
-                                selectedByThisGesture = false
-                            }
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        }
-
-                        if (!isRearranging) return@detectDragGesturesAfterLongPress
-
-                        // Swap cooldown prevents rapid back-and-forth flicker in Grid mode
-                        val now = System.currentTimeMillis()
-                        if (now - lastSwapTimeMs < 130L) return@detectDragGesturesAfterLongPress
-
-                        val list = (if (section == "pinned") livePinnedNotes else liveRecentNotes).toMutableList()
-                        val currentIdx = list.indexOfFirst { it.id == dragging.id }
-                        if (currentIdx == -1) return@detectDragGesturesAfterLongPress
-
-                        val targetIdx = list.indexOfFirst { candidate ->
-                            if (candidate.id == dragging.id) return@indexOfFirst false
-                            val b = itemBounds[candidate.id] ?: return@indexOfFirst false
-                            pointerRootX in b.left..b.right && pointerRootY in b.top..b.bottom
-                        }
-
-                        if (targetIdx != -1 && targetIdx != currentIdx) {
-                            list.add(targetIdx, list.removeAt(currentIdx))
-                            if (section == "pinned") livePinnedNotes = list else liveRecentNotes = list
-                            lastSwapTimeMs = now
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        }
-                    },
-                    onDragEnd = {
-                        val dragging = activeNote
-                        val section = activeSection
-                        val didRearrange = isRearranging
-                        val alreadySel = wasAlreadySelecting
-                        val finalList = if (section == "pinned") livePinnedNotes else liveRecentNotes
-
-                        activeNote = null
-                        activeSection = null
-                        isRearranging = false
-                        selectedByThisGesture = false
-                        wasAlreadySelecting = false
-                        totalDragDistance = 0f
-
-                        if (dragging != null) {
-                            if (didRearrange) {
-                                latestOnReorderSection(finalList.map { it.id })
-                            } else if (alreadySel) {
-                                // Long-pressing another card while already selecting toggles it
-                                latestOnToggleSelection(dragging.id)
-                            }
-                            // If !didRearrange && !alreadySel: multi-select bar is already open & selected!
-                        }
-                    },
-                    onDragCancel = {
-                        activeNote = null
-                        activeSection = null
-                        isRearranging = false
-                        selectedByThisGesture = false
-                        wasAlreadySelecting = false
-                        totalDragDistance = 0f
-                        livePinnedNotes = uiState.pinnedNotes.filterNot { it.id in pendingDismissIds }
-                        liveRecentNotes = uiState.recentNotes.filterNot { it.id in pendingDismissIds }
-                    },
-                )
-            },
+            .background(palette.background),
     ) {
         Scaffold(
             containerColor = palette.background,
@@ -513,11 +384,147 @@ fun HomeScreen(
                 )
             },
         ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .onGloballyPositioned { coords ->
+                        if (coords.isAttached) {
+                            val b = coords.boundsInRoot()
+                            rootOriginX = b.left
+                            rootOriginY = b.top
+                        }
+                    }
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(
+                                requireUnconsumed = false,
+                                pass = PointerEventPass.Initial,
+                            )
+                            if (latestDrawerOpen) return@awaitEachGesture
+
+                            val downPos = down.position
+                            val startRootX = rootOriginX + downPos.x
+                            val startRootY = rootOriginY + downPos.y
+
+                            val pinnedHit = livePinnedNotes.firstOrNull { n ->
+                                val b = itemBounds[n.id] ?: return@firstOrNull false
+                                startRootX in b.left..b.right && startRootY in b.top..b.bottom
+                            }
+                            val recentHit = if (pinnedHit == null) {
+                                liveRecentNotes.firstOrNull { n ->
+                                    val b = itemBounds[n.id] ?: return@firstOrNull false
+                                    startRootX in b.left..b.right && startRootY in b.top..b.bottom
+                                }
+                            } else null
+
+                            val hitNote = pinnedHit ?: recentHit ?: return@awaitEachGesture
+                            val hitSection = if (pinnedHit != null) "pinned" else "recent"
+                            val bounds = itemBounds[hitNote.id] ?: return@awaitEachGesture
+
+                            val pointerId = down.id
+                            val phase1Slop = viewConfiguration.touchSlop * 1.25f
+
+                            // Phase 1 (0 -> 350ms): stay completely transparent so normal taps,
+                            // vertical list scrolling, and horizontal swipe-to-archive/trash stay instant.
+                            val armedCancelled = withTimeoutOrNull(armDelayMs) {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull { it.id == pointerId }
+                                        ?: return@withTimeoutOrNull true
+                                    if (!change.pressed || change.isConsumed) {
+                                        return@withTimeoutOrNull true
+                                    }
+                                    if ((change.position - downPos).getDistance() > phase1Slop) {
+                                        return@withTimeoutOrNull true
+                                    }
+                                }
+                            }
+                            if (armedCancelled == true) return@awaitEachGesture
+
+                            // Phase 2 (350ms -> 1000ms): long-press armed!
+                            // Consume on Initial pass so SwipeableNoteCard & LazyColumn cannot steal it.
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            activeNote = hitNote
+                            activeNoteWide = latestIsListMode || hitNote.autoFullWidth
+                            activeSection = hitSection
+                            isRearranging = false
+                            grabAnchorX = startRootX - bounds.left
+                            grabAnchorY = startRootY - bounds.top
+                            pointerRootX = startRootX
+                            pointerRootY = startRootY
+                            overlayWidthPx = bounds.width
+                            overlayHeightPx = bounds.height
+
+                            try {
+                                // Result: 1 = lift without moving (select), 2 = moved >= 14dp (rearrange), null = held 1s still (select)
+                                val phase2Outcome = withTimeoutOrNull(selectHoldWindowMs) {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val change = event.changes.firstOrNull { it.id == pointerId }
+                                            ?: return@withTimeoutOrNull 1
+                                        change.consume()
+                                        if (!change.pressed) {
+                                            return@withTimeoutOrNull 1
+                                        }
+                                        val pos = change.position
+                                        pointerRootX = rootOriginX + pos.x
+                                        pointerRootY = rootOriginY + pos.y
+                                        if ((pos - downPos).getDistance() >= rearrangeSlopPx) {
+                                            return@withTimeoutOrNull 2
+                                        }
+                                    }
+                                }
+
+                                if (phase2Outcome == 2) {
+                                    // Phase 3: Floating drag-to-rearrange mode (List & Grid, with auto-scroll!)
+                                    isRearranging = true
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    trySwapDraggedNote(hitNote, hitSection, force = true)
+
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                        change.consume()
+                                        if (!change.pressed) break
+                                        pointerRootX = rootOriginX + change.position.x
+                                        pointerRootY = rootOriginY + change.position.y
+                                        trySwapDraggedNote(hitNote, hitSection)
+                                    }
+
+                                    val finalList = if (hitSection == "pinned") livePinnedNotes else liveRecentNotes
+                                    latestOnReorderSection(finalList.map { it.id })
+                                } else {
+                                    // Held still for ~1s (or lifted after grab tick without moving):
+                                    // open the multi-select options bar and select/toggle this note!
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    if (latestIsSelectionMode) {
+                                        latestOnToggleSelection(hitNote.id)
+                                    } else {
+                                        latestOnStartSelection(hitNote.id)
+                                    }
+                                    // Consume remaining events until finger lifts so NoteCard.onClick won't fire
+                                    if (phase2Outcome == null) {
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                            change.consume()
+                                            if (!change.pressed) break
+                                        }
+                                    }
+                                }
+                            } finally {
+                                activeNote = null
+                                activeSection = null
+                                isRearranging = false
+                            }
+                        }
+                    },
+            ) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding)
                     .statusBarsPadding()
                     .onGloballyPositioned { coords ->
                         if (coords.isAttached) {
@@ -866,41 +873,42 @@ fun HomeScreen(
                     }
                 }
             }
-        }
 
-        // Floating dragged card overlay (rendered ABOVE LazyColumn; coordinate reads stay inside
-        // offset lambda so dragging runs purely in the placement phase with zero recompositions)
-        val floatingNote = activeNote
-        if (isRearranging && floatingNote != null && overlayWidthPx > 0f && overlayHeightPx > 0f) {
-            val widthDp = with(density) { overlayWidthPx.toDp() }
-            val heightDp = with(density) { overlayHeightPx.toDp() }
+            // Floating dragged card overlay (rendered ABOVE LazyColumn; coordinate reads stay inside
+            // offset lambda so dragging runs purely in the placement phase with zero recompositions)
+            val floatingNote = activeNote
+            if (isRearranging && floatingNote != null && overlayWidthPx > 0f && overlayHeightPx > 0f) {
+                val widthDp = with(density) { overlayWidthPx.toDp() }
+                val heightDp = with(density) { overlayHeightPx.toDp() }
 
-            Box(
-                modifier = Modifier
-                    .zIndex(30f)
-                    .offset {
-                        IntOffset(
-                            x = (pointerRootX - grabAnchorX - rootOriginX).roundToInt(),
-                            y = (pointerRootY - grabAnchorY - rootOriginY).roundToInt(),
-                        )
-                    }
-                    .width(widthDp)
-                    .height(heightDp)
-                    .graphicsLayer {
-                        scaleX = overlayScale
-                        scaleY = overlayScale
-                        rotationZ = overlayTilt
-                    },
-            ) {
-                NoteCard(
-                    note = floatingNote,
-                    wideLayout = activeNoteWide,
-                    isSelected = false,
-                    isDragging = true,
-                    onClick = {},
-                    onLongClick = null,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                Box(
+                    modifier = Modifier
+                        .zIndex(30f)
+                        .offset {
+                            IntOffset(
+                                x = (pointerRootX - grabAnchorX - rootOriginX).roundToInt(),
+                                y = (pointerRootY - grabAnchorY - rootOriginY).roundToInt(),
+                            )
+                        }
+                        .width(widthDp)
+                        .height(heightDp)
+                        .graphicsLayer {
+                            scaleX = overlayScale
+                            scaleY = overlayScale
+                            rotationZ = overlayTilt
+                        },
+                ) {
+                    NoteCard(
+                        note = floatingNote,
+                        wideLayout = activeNoteWide,
+                        isSelected = false,
+                        isDragging = true,
+                        onClick = {},
+                        onLongClick = null,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
             }
         }
 

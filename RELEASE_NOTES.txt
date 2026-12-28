@@ -1,8 +1,8 @@
-BLOCKNOTE v0.1.7
+BLOCKNOTE v0.1.8
 
-What's New and Optimized:
-• Instant drag-to-rearrange: lowered the movement threshold after press-and-hold from 24dp to 8dp and tuned swap timing (95ms) with gap-tolerant hit detection so rearranging responds right away in both List and Grid layouts.
-• Smoother floating card & swipe performance: moved floating drag offset calculations into the placement phase and used derivedStateOf in swipe cards to eliminate per-pixel recompositions.
-• Sharper multi-select bar: faster slide animation plus tactile haptic feedback on selection taps and Select All, Pin, Archive, and Trash actions.
-• Automatic bounds cleanup when switching between List/Grid views or removing notes so ghost positions never linger.
-• Cleaned up the Home screen by removing the "HOLD TO ARRANGE" header label (now simply "CUSTOM") and added all current app features — including "Hold and drag to rearrange" — to the Welcome Guide note.
+What's Fixed:
+• Reliable two-stage touch gesture on Home (works cleanly in BOTH List and Grid layouts):
+  - Press and hold still (~1s, or lift after the grab tick without moving) opens the top multi-select options bar and selects that note.
+  - Press, hold briefly, and move your finger immediately floats the card to rearrange notes with smooth top/bottom edge auto-scrolling — without flashing the options bar.
+• Fixed a gesture priority conflict where horizontal swipe cards and scrolling could steal drag-to-rearrange in Grid mode by handling the two-stage gesture on the Initial pointer pass inside the notes area (leaving the top bar, + New Note button, and sidebar drawer completely independent).
+• Normal taps, vertical scrolling, and quick left/right swipes to Archive or Trash remain instant and unaffected.

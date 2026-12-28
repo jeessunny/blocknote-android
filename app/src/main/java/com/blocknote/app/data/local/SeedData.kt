@@ -16,7 +16,7 @@ object SeedData {
             appendLine("Use the top-right buttons to switch between **List / Grid** view and **Sort** by Recently Updated, Newest Created, or Custom.")
             appendLine()
             appendLine("**Gestures on Home:**")
-            appendLine("• **Press and hold** any note to open the multi-select bar (Select All, Pin, Archive, Trash)")
+            appendLine("• **Press and hold** (~1s) any note to open the multi-select bar (Select All, Pin, Archive, Trash)")
             appendLine("• **Hold and drag to rearrange** notes in both List and Grid layouts — dragging near the top or bottom edge auto-scrolls the screen")
             appendLine("• **Swipe right** on any note to Archive, or **swipe left** to move it to Trash (with Undo)")
             appendLine()

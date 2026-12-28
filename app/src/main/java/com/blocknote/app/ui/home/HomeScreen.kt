@@ -18,6 +18,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -33,11 +34,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -65,6 +69,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,6 +78,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -86,6 +92,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
@@ -102,9 +109,11 @@ import com.blocknote.app.ui.components.BrutalSnackbarHost
 import com.blocknote.app.ui.components.BrutalSurface
 import com.blocknote.app.ui.components.NoteCard
 import com.blocknote.app.ui.theme.BlockNoteThemeTokens
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private sealed interface GridRow {
     data class SingleWide(val note: Note) : GridRow
@@ -164,54 +173,123 @@ fun HomeScreen(
     val palette = BlockNoteThemeTokens.palette
     val focusManager = LocalFocusManager.current
     val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val listState = rememberLazyListState()
     var drawerOpen by remember { mutableStateOf(false) }
     var showSortDialog by remember { mutableStateOf(false) }
 
     // Optimistically hidden notes during the instant between swipe completion and Room emission
     var pendingDismissIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    // Live drag-to-reorder state for Pinned and Recent sections (works in BOTH List & Grid!)
-    var draggingNoteId by remember { mutableStateOf<String?>(null) }
-    var draggingSection by remember { mutableStateOf<String?>(null) }
-    var dragOffsetX by remember { mutableFloatStateOf(0f) }
-    var dragOffsetY by remember { mutableFloatStateOf(0f) }
-    var totalDragDistance by remember { mutableFloatStateOf(0f) }
-    var lastPointerRootX by remember { mutableFloatStateOf(0f) }
-    var lastPointerRootY by remember { mutableFloatStateOf(0f) }
-    val itemHeights = remember { mutableStateMapOf<String, Int>() }
+    // Root container & LazyColumn viewport bounds (in window coords)
+    var rootOriginX by remember { mutableFloatStateOf(0f) }
+    var rootOriginY by remember { mutableFloatStateOf(0f) }
+    var viewportTopY by remember { mutableFloatStateOf(0f) }
+    var viewportBottomY by remember { mutableFloatStateOf(0f) }
+
+    // Global card bounds map updated by every rendered card in both List and Grid layouts
     val itemBounds = remember { mutableStateMapOf<String, Rect>() }
+
+    // Floating overlay drag-to-reorder state (lives OUTSIDE LazyColumn so cards NEVER vanish!)
+    var activeNote by remember { mutableStateOf<Note?>(null) }
+    var activeNoteWide by remember { mutableStateOf(true) }
+    var activeSection by remember { mutableStateOf<String?>(null) }
+    var isRearranging by remember { mutableStateOf(false) }
+    var wasAlreadySelecting by remember { mutableStateOf(false) }
+    var selectedByThisGesture by remember { mutableStateOf(false) }
+    var grabAnchorX by remember { mutableFloatStateOf(0f) }
+    var grabAnchorY by remember { mutableFloatStateOf(0f) }
+    var pointerRootX by remember { mutableFloatStateOf(0f) }
+    var pointerRootY by remember { mutableFloatStateOf(0f) }
+    var overlayWidthPx by remember { mutableFloatStateOf(0f) }
+    var overlayHeightPx by remember { mutableFloatStateOf(0f) }
+    var totalDragDistance by remember { mutableFloatStateOf(0f) }
+    var lastSwapTimeMs by remember { mutableLongStateOf(0L) }
+
+    // Generous drag slop (24dp) so a normal thumb press-and-hold stays cleanly in multi-select
+    val rearrangeSlopPx = with(density) { 24.dp.toPx() }
+    val autoScrollEdgePx = with(density) { 104.dp.toPx() }
+    val maxAutoScrollStepPx = with(density) { 18.dp.toPx() }
 
     var livePinnedNotes by remember { mutableStateOf(uiState.pinnedNotes) }
     var liveRecentNotes by remember { mutableStateOf(uiState.recentNotes) }
 
+    // Auto-scroll smoothly upward or downward when dragging a note near the top/bottom edge
+    LaunchedEffect(isRearranging, activeSection) {
+        if (!isRearranging || activeSection == null) return@LaunchedEffect
+        while (isRearranging) {
+            val top = viewportTopY
+            val bottom = viewportBottomY
+            if (bottom > top) {
+                val delta = when {
+                    pointerRootY < top + autoScrollEdgePx && listState.canScrollBackward -> {
+                        val ratio = ((top + autoScrollEdgePx - pointerRootY) / autoScrollEdgePx).coerceIn(0.15f, 1.4f)
+                        -maxAutoScrollStepPx * ratio
+                    }
+                    pointerRootY > bottom - autoScrollEdgePx && listState.canScrollForward -> {
+                        val ratio = ((pointerRootY - (bottom - autoScrollEdgePx)) / autoScrollEdgePx).coerceIn(0.15f, 1.4f)
+                        maxAutoScrollStepPx * ratio
+                    }
+                    else -> 0f
+                }
+                if (delta != 0f) {
+                    listState.scrollBy(delta)
+                    // Keep reordering seamlessly as new cards scroll under the finger
+                    val dragging = activeNote
+                    val section = activeSection
+                    val now = System.currentTimeMillis()
+                    if (dragging != null && section != null && now - lastSwapTimeMs >= 130L) {
+                        val list = (if (section == "pinned") livePinnedNotes else liveRecentNotes).toMutableList()
+                        val currentIdx = list.indexOfFirst { it.id == dragging.id }
+                        val targetIdx = if (currentIdx != -1) {
+                            list.indexOfFirst { candidate ->
+                                if (candidate.id == dragging.id) return@indexOfFirst false
+                                val b = itemBounds[candidate.id] ?: return@indexOfFirst false
+                                pointerRootX in b.left..b.right && pointerRootY in b.top..b.bottom
+                            }
+                        } else -1
+                        if (targetIdx != -1 && targetIdx != currentIdx) {
+                            list.add(targetIdx, list.removeAt(currentIdx))
+                            if (section == "pinned") livePinnedNotes = list else liveRecentNotes = list
+                            lastSwapTimeMs = now
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                    }
+                }
+            }
+            delay(16L)
+        }
+    }
+
     val latestIsSelectionMode by rememberUpdatedState(uiState.isSelectionMode)
     val latestIsListMode by rememberUpdatedState(uiState.isListMode)
+    val latestDrawerOpen by rememberUpdatedState(drawerOpen)
     val latestOnStartSelection by rememberUpdatedState(onStartSelection)
     val latestOnToggleSelection by rememberUpdatedState(onToggleSelection)
+    val latestOnClearSelection by rememberUpdatedState(onClearSelection)
     val latestOnReorderSection by rememberUpdatedState(onReorderSection)
 
-    LaunchedEffect(uiState.pinnedNotes, uiState.recentNotes, draggingSection) {
+    LaunchedEffect(uiState.pinnedNotes, uiState.recentNotes, activeSection, isRearranging) {
         val currentActiveIds = (uiState.pinnedNotes + uiState.recentNotes).map { it.id }.toSet()
-        // Drop pending IDs once Room has removed them
         if (pendingDismissIds.isNotEmpty()) {
             val stillActive = pendingDismissIds.intersect(currentActiveIds)
             if (stillActive.size != pendingDismissIds.size) {
                 pendingDismissIds = stillActive
             }
         }
-        if (draggingSection != "pinned") {
+        if (!(isRearranging && activeSection == "pinned")) {
             livePinnedNotes = uiState.pinnedNotes.filterNot { it.id in pendingDismissIds }
         }
-        if (draggingSection != "recent") {
+        if (!(isRearranging && activeSection == "recent")) {
             liveRecentNotes = uiState.recentNotes.filterNot { it.id in pendingDismissIds }
         }
     }
 
     LaunchedEffect(pendingDismissIds) {
-        if (draggingSection != "pinned") {
+        if (!(isRearranging && activeSection == "pinned")) {
             livePinnedNotes = uiState.pinnedNotes.filterNot { it.id in pendingDismissIds }
         }
-        if (draggingSection != "recent") {
+        if (!(isRearranging && activeSection == "recent")) {
             liveRecentNotes = uiState.recentNotes.filterNot { it.id in pendingDismissIds }
         }
     }
@@ -241,122 +319,161 @@ fun HomeScreen(
         onSwipeTrash(note)
     }
 
-    // Unified long-press drag-to-reorder + multi-select trigger.
-    // IMPORTANT: Never key pointerInput on isSelectionMode or note list, otherwise
-    // toggling selection or reordering cancels the active gesture mid-flight!
-    fun dragModifierFor(note: Note, section: String): Modifier = Modifier
-        .onSizeChanged { size ->
-            if (size.height > 0) itemHeights[note.id] = size.height
+    fun trackBoundsModifier(noteId: String): Modifier = Modifier.onGloballyPositioned { coords ->
+        if (coords.isAttached) {
+            itemBounds[noteId] = coords.boundsInRoot()
         }
-        .onGloballyPositioned { coords ->
-            if (coords.isAttached) {
-                itemBounds[note.id] = coords.boundsInRoot()
-            }
-        }
-        .pointerInput(note.id, section) {
-            detectDragGesturesAfterLongPress(
-                onDragStart = { localOffset ->
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    draggingNoteId = note.id
-                    draggingSection = section
-                    dragOffsetX = 0f
-                    dragOffsetY = 0f
-                    totalDragDistance = 0f
-                    val bounds = itemBounds[note.id]
-                    if (bounds != null) {
-                        lastPointerRootX = bounds.left + localOffset.x
-                        lastPointerRootY = bounds.top + localOffset.y
-                    }
-                },
-                onDrag = { change, dragAmount ->
-                    change.consume()
-                    dragOffsetX += dragAmount.x
-                    dragOffsetY += dragAmount.y
-                    lastPointerRootX += dragAmount.x
-                    lastPointerRootY += dragAmount.y
-                    totalDragDistance += abs(dragAmount.x) + abs(dragAmount.y)
+    }
 
-                    val list = (if (section == "pinned") livePinnedNotes else liveRecentNotes).toMutableList()
-                    val currentIdx = list.indexOfFirst { it.id == note.id }
-                    if (currentIdx == -1) return@detectDragGesturesAfterLongPress
+    val overlayScale by animateFloatAsState(
+        targetValue = if (isRearranging) 1.04f else 1f,
+        animationSpec = tween(120),
+        label = "overlay_scale",
+    )
+    val overlayTilt by animateFloatAsState(
+        targetValue = if (isRearranging) 1.4f else 0f,
+        animationSpec = tween(120),
+        label = "overlay_tilt",
+    )
 
-                    if (latestIsListMode) {
-                        val gapPx = 18f * density
-                        if (dragOffsetY > 0f && currentIdx < list.lastIndex) {
-                            val nextNote = list[currentIdx + 1]
-                            val nextHeight = (itemHeights[nextNote.id] ?: 240).toFloat()
-                            if (dragOffsetY >= nextHeight * 0.5f) {
-                                list.add(currentIdx + 1, list.removeAt(currentIdx))
-                                if (section == "pinned") livePinnedNotes = list else liveRecentNotes = list
-                                dragOffsetY -= (nextHeight + gapPx)
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                        } else if (dragOffsetY < 0f && currentIdx > 0) {
-                            val prevNote = list[currentIdx - 1]
-                            val prevHeight = (itemHeights[prevNote.id] ?: 240).toFloat()
-                            if (abs(dragOffsetY) >= prevHeight * 0.5f) {
-                                list.add(currentIdx - 1, list.removeAt(currentIdx))
-                                if (section == "pinned") livePinnedNotes = list else liveRecentNotes = list
-                                dragOffsetY += (prevHeight + gapPx)
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                        }
-                    } else {
-                        // Grid mode: find which sibling card in the same section contains the pointer
-                        val targetIdx = list.indexOfFirst { candidate ->
-                            if (candidate.id == note.id) return@indexOfFirst false
-                            val b = itemBounds[candidate.id] ?: return@indexOfFirst false
-                            lastPointerRootX in b.left..b.right && lastPointerRootY in b.top..b.bottom
-                        }
-                        if (targetIdx != -1 && targetIdx != currentIdx) {
-                            val prevBounds = itemBounds[note.id]
-                            val targetBounds = itemBounds[list[targetIdx].id]
-                            list.add(targetIdx, list.removeAt(currentIdx))
-                            if (section == "pinned") livePinnedNotes = list else liveRecentNotes = list
-                            if (prevBounds != null && targetBounds != null) {
-                                dragOffsetX -= (targetBounds.left - prevBounds.left)
-                                dragOffsetY -= (targetBounds.top - prevBounds.top)
-                            }
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        }
-                    }
-                },
-                onDragEnd = {
-                    val wasDragged = totalDragDistance >= 18f
-                    val finalList = if (section == "pinned") livePinnedNotes else liveRecentNotes
-                    val noteId = note.id
-                    draggingNoteId = null
-                    draggingSection = null
-                    dragOffsetX = 0f
-                    dragOffsetY = 0f
-                    totalDragDistance = 0f
-
-                    if (wasDragged) {
-                        latestOnReorderSection(finalList.map { it.id })
-                    } else {
-                        if (latestIsSelectionMode) {
-                            latestOnToggleSelection(noteId)
-                        } else {
-                            latestOnStartSelection(noteId)
-                        }
-                    }
-                },
-                onDragCancel = {
-                    draggingNoteId = null
-                    draggingSection = null
-                    dragOffsetX = 0f
-                    dragOffsetY = 0f
-                    totalDragDistance = 0f
-                    livePinnedNotes = uiState.pinnedNotes.filterNot { it.id in pendingDismissIds }
-                    liveRecentNotes = uiState.recentNotes.filterNot { it.id in pendingDismissIds }
-                },
-            )
-        }
-
+    // Outer container handles BOTH press-and-hold multi-select AND floating drag-to-arrange.
+    // Because this pointerInput sits OUTSIDE LazyColumn, reordering rows in Grid or List mode
+    // can NEVER unmount the gesture or make the dragged card disappear!
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.background),
+            .background(palette.background)
+            .onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    val b = coords.boundsInRoot()
+                    rootOriginX = b.left
+                    rootOriginY = b.top
+                }
+            }
+            .pointerInput(Unit) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { localOffset ->
+                        if (latestDrawerOpen) return@detectDragGesturesAfterLongPress
+                        val startRootX = rootOriginX + localOffset.x
+                        val startRootY = rootOriginY + localOffset.y
+
+                        // Hit-test visible cards in Pinned then Recent sections
+                        val pinnedHit = livePinnedNotes.firstOrNull { n ->
+                            val b = itemBounds[n.id] ?: return@firstOrNull false
+                            startRootX in b.left..b.right && startRootY in b.top..b.bottom
+                        }
+                        val recentHit = if (pinnedHit == null) {
+                            liveRecentNotes.firstOrNull { n ->
+                                val b = itemBounds[n.id] ?: return@firstOrNull false
+                                startRootX in b.left..b.right && startRootY in b.top..b.bottom
+                            }
+                        } else null
+
+                        val hitNote = pinnedHit ?: recentHit ?: return@detectDragGesturesAfterLongPress
+                        val hitSection = if (pinnedHit != null) "pinned" else "recent"
+                        val bounds = itemBounds[hitNote.id] ?: return@detectDragGesturesAfterLongPress
+
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+
+                        activeNote = hitNote
+                        activeNoteWide = latestIsListMode || hitNote.autoFullWidth
+                        activeSection = hitSection
+                        isRearranging = false
+                        totalDragDistance = 0f
+                        grabAnchorX = startRootX - bounds.left
+                        grabAnchorY = startRootY - bounds.top
+                        pointerRootX = startRootX
+                        pointerRootY = startRootY
+                        overlayWidthPx = bounds.width
+                        overlayHeightPx = bounds.height
+
+                        // Immediately show the multi-select top bar on press-and-hold!
+                        wasAlreadySelecting = latestIsSelectionMode
+                        if (!wasAlreadySelecting) {
+                            selectedByThisGesture = true
+                            latestOnStartSelection(hitNote.id)
+                        } else {
+                            selectedByThisGesture = false
+                        }
+                    },
+                    onDrag = { change, dragAmount ->
+                        val dragging = activeNote ?: return@detectDragGesturesAfterLongPress
+                        val section = activeSection ?: return@detectDragGesturesAfterLongPress
+                        change.consume()
+
+                        pointerRootX += dragAmount.x
+                        pointerRootY += dragAmount.y
+                        totalDragDistance += abs(dragAmount.x) + abs(dragAmount.y)
+
+                        // Once user drags past slop, seamlessly switch from multi-select to rearrange!
+                        if (!isRearranging && totalDragDistance >= rearrangeSlopPx) {
+                            isRearranging = true
+                            if (selectedByThisGesture) {
+                                latestOnClearSelection()
+                                selectedByThisGesture = false
+                            }
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+
+                        if (!isRearranging) return@detectDragGesturesAfterLongPress
+
+                        // Swap cooldown prevents rapid back-and-forth flicker in Grid mode
+                        val now = System.currentTimeMillis()
+                        if (now - lastSwapTimeMs < 130L) return@detectDragGesturesAfterLongPress
+
+                        val list = (if (section == "pinned") livePinnedNotes else liveRecentNotes).toMutableList()
+                        val currentIdx = list.indexOfFirst { it.id == dragging.id }
+                        if (currentIdx == -1) return@detectDragGesturesAfterLongPress
+
+                        val targetIdx = list.indexOfFirst { candidate ->
+                            if (candidate.id == dragging.id) return@indexOfFirst false
+                            val b = itemBounds[candidate.id] ?: return@indexOfFirst false
+                            pointerRootX in b.left..b.right && pointerRootY in b.top..b.bottom
+                        }
+
+                        if (targetIdx != -1 && targetIdx != currentIdx) {
+                            list.add(targetIdx, list.removeAt(currentIdx))
+                            if (section == "pinned") livePinnedNotes = list else liveRecentNotes = list
+                            lastSwapTimeMs = now
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                    },
+                    onDragEnd = {
+                        val dragging = activeNote
+                        val section = activeSection
+                        val didRearrange = isRearranging
+                        val alreadySel = wasAlreadySelecting
+                        val finalList = if (section == "pinned") livePinnedNotes else liveRecentNotes
+
+                        activeNote = null
+                        activeSection = null
+                        isRearranging = false
+                        selectedByThisGesture = false
+                        wasAlreadySelecting = false
+                        totalDragDistance = 0f
+
+                        if (dragging != null) {
+                            if (didRearrange) {
+                                latestOnReorderSection(finalList.map { it.id })
+                            } else if (alreadySel) {
+                                // Long-pressing another card while already selecting toggles it
+                                latestOnToggleSelection(dragging.id)
+                            }
+                            // If !didRearrange && !alreadySel: multi-select bar is already open & selected!
+                        }
+                    },
+                    onDragCancel = {
+                        activeNote = null
+                        activeSection = null
+                        isRearranging = false
+                        selectedByThisGesture = false
+                        wasAlreadySelecting = false
+                        totalDragDistance = 0f
+                        livePinnedNotes = uiState.pinnedNotes.filterNot { it.id in pendingDismissIds }
+                        liveRecentNotes = uiState.recentNotes.filterNot { it.id in pendingDismissIds }
+                    },
+                )
+            },
     ) {
         Scaffold(
             containerColor = palette.background,
@@ -371,11 +488,19 @@ fun HomeScreen(
             },
         ) { innerPadding ->
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
-                    .statusBarsPadding(),
-                userScrollEnabled = draggingNoteId == null,
+                    .statusBarsPadding()
+                    .onGloballyPositioned { coords ->
+                        if (coords.isAttached) {
+                            val b = coords.boundsInRoot()
+                            viewportTopY = b.top
+                            viewportBottomY = b.bottom
+                        }
+                    },
+                userScrollEnabled = !isRearranging,
                 contentPadding = PaddingValues(
                     start = 16.dp,
                     end = 16.dp,
@@ -499,129 +624,87 @@ fun HomeScreen(
                             key = { "pin_list_${livePinnedNotes[it].id}" },
                         ) { index ->
                             val note = livePinnedNotes[index]
-                            val isDragging = draggingNoteId == note.id
-                            val scale by animateFloatAsState(
-                                targetValue = if (isDragging) 1.04f else 1f,
-                                animationSpec = tween(110),
-                                label = "drag_scale_pin",
-                            )
-                            val tilt by animateFloatAsState(
-                                targetValue = if (isDragging) 1.1f else 0f,
-                                animationSpec = tween(110),
-                                label = "drag_tilt_pin",
-                            )
+                            val isGhost = isRearranging && activeNote?.id == note.id
                             SwipeableNoteCard(
                                 note = note,
                                 wideLayout = true,
                                 isSelected = note.id in uiState.selectedNoteIds,
-                                isDragging = isDragging,
-                                swipeEnabled = !uiState.isSelectionMode && draggingNoteId == null,
+                                isDragging = false,
+                                swipeEnabled = !uiState.isSelectionMode && !isRearranging,
                                 onClick = { handleCardTap(note) },
                                 onSwipeArchive = { handleSwipeArchive(note) },
                                 onSwipeTrash = { handleSwipeTrash(note) },
                                 modifier = Modifier
-                                    .then(if (isDragging) Modifier else Modifier.animateItem())
-                                    .zIndex(if (isDragging) 20f else 0f)
-                                    .graphicsLayer {
-                                        translationY = if (isDragging) dragOffsetY else 0f
-                                        scaleX = scale
-                                        scaleY = scale
-                                        rotationZ = tilt
-                                    }
-                                    .then(dragModifierFor(note, "pinned")),
+                                    .animateItem()
+                                    .alpha(if (isGhost) 0.25f else 1f)
+                                    .then(trackBoundsModifier(note.id)),
                             )
                         }
                     } else {
                         val rows = buildMixedGridRows(livePinnedNotes)
                         items(
                             count = rows.size,
-                            key = { idx ->
-                                when (val r = rows[idx]) {
-                                    is GridRow.SingleWide -> "pin_wide_${r.note.id}"
-                                    is GridRow.PairRow -> "pin_pair_${r.left.id}_${r.right?.id.orEmpty()}"
-                                }
-                            },
+                            key = { idx -> "pin_grid_row_$idx" },
                         ) { idx ->
-                            when (val row = rows[idx]) {
+                            val row = rows[idx]
+                            when (row) {
                                 is GridRow.SingleWide -> {
-                                    val isDragging = draggingNoteId == row.note.id
-                                    val scale by animateFloatAsState(
-                                        targetValue = if (isDragging) 1.04f else 1f,
-                                        animationSpec = tween(110),
-                                        label = "drag_scale_pin_w",
-                                    )
-                                    val tilt by animateFloatAsState(
-                                        targetValue = if (isDragging) 1.1f else 0f,
-                                        animationSpec = tween(110),
-                                        label = "drag_tilt_pin_w",
-                                    )
+                                    val isGhost = isRearranging && activeNote?.id == row.note.id
                                     SwipeableNoteCard(
                                         note = row.note,
                                         wideLayout = true,
                                         isSelected = row.note.id in uiState.selectedNoteIds,
-                                        isDragging = isDragging,
-                                        swipeEnabled = !uiState.isSelectionMode && draggingNoteId == null,
+                                        isDragging = false,
+                                        swipeEnabled = !uiState.isSelectionMode && !isRearranging,
                                         onClick = { handleCardTap(row.note) },
                                         onSwipeArchive = { handleSwipeArchive(row.note) },
                                         onSwipeTrash = { handleSwipeTrash(row.note) },
                                         modifier = Modifier
-                                            .then(if (isDragging) Modifier else Modifier.animateItem())
-                                            .zIndex(if (isDragging) 20f else 0f)
-                                            .graphicsLayer {
-                                                translationX = if (isDragging) dragOffsetX else 0f
-                                                translationY = if (isDragging) dragOffsetY else 0f
-                                                scaleX = scale
-                                                scaleY = scale
-                                                rotationZ = tilt
-                                            }
-                                            .then(dragModifierFor(row.note, "pinned")),
+                                            .alpha(if (isGhost) 0.25f else 1f)
+                                            .then(trackBoundsModifier(row.note.id)),
                                     )
                                 }
-                                is GridRow.PairRow -> {
-                                    val rowContainsDrag = draggingNoteId == row.left.id || draggingNoteId == row.right?.id
-                                    Row(
+                                is GridRow.PairRow -> Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(IntrinsicSize.Min),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    val leftGhost = isRearranging && activeNote?.id == row.left.id
+                                    SwipeableNoteCard(
+                                        note = row.left,
+                                        wideLayout = false,
+                                        isSelected = row.left.id in uiState.selectedNoteIds,
+                                        isDragging = false,
+                                        swipeEnabled = !uiState.isSelectionMode && !isRearranging,
+                                        onClick = { handleCardTap(row.left) },
+                                        onSwipeArchive = { handleSwipeArchive(row.left) },
+                                        onSwipeTrash = { handleSwipeTrash(row.left) },
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(IntrinsicSize.Min)
-                                            .zIndex(if (rowContainsDrag) 20f else 0f),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        GridDraggableSwipeCard(
-                                            note = row.left,
-                                            section = "pinned",
-                                            isSelected = row.left.id in uiState.selectedNoteIds,
-                                            isDragging = draggingNoteId == row.left.id,
-                                            swipeEnabled = !uiState.isSelectionMode && draggingNoteId == null,
-                                            dragOffsetX = if (draggingNoteId == row.left.id) dragOffsetX else 0f,
-                                            dragOffsetY = if (draggingNoteId == row.left.id) dragOffsetY else 0f,
-                                            onClick = { handleCardTap(row.left) },
-                                            onSwipeArchive = { handleSwipeArchive(row.left) },
-                                            onSwipeTrash = { handleSwipeTrash(row.left) },
-                                            dragModifier = dragModifierFor(row.left, "pinned"),
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                            .alpha(if (leftGhost) 0.25f else 1f)
+                                            .then(trackBoundsModifier(row.left.id)),
+                                    )
+                                    if (row.right != null) {
+                                        val rightGhost = isRearranging && activeNote?.id == row.right.id
+                                        SwipeableNoteCard(
+                                            note = row.right,
+                                            wideLayout = false,
+                                            isSelected = row.right.id in uiState.selectedNoteIds,
+                                            isDragging = false,
+                                            swipeEnabled = !uiState.isSelectionMode && !isRearranging,
+                                            onClick = { handleCardTap(row.right) },
+                                            onSwipeArchive = { handleSwipeArchive(row.right) },
+                                            onSwipeTrash = { handleSwipeTrash(row.right) },
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .fillMaxHeight(),
+                                                .fillMaxHeight()
+                                                .alpha(if (rightGhost) 0.25f else 1f)
+                                                .then(trackBoundsModifier(row.right.id)),
                                         )
-                                        if (row.right != null) {
-                                            GridDraggableSwipeCard(
-                                                note = row.right,
-                                                section = "pinned",
-                                                isSelected = row.right.id in uiState.selectedNoteIds,
-                                                isDragging = draggingNoteId == row.right.id,
-                                                swipeEnabled = !uiState.isSelectionMode && draggingNoteId == null,
-                                                dragOffsetX = if (draggingNoteId == row.right.id) dragOffsetX else 0f,
-                                                dragOffsetY = if (draggingNoteId == row.right.id) dragOffsetY else 0f,
-                                                onClick = { handleCardTap(row.right) },
-                                                onSwipeArchive = { handleSwipeArchive(row.right) },
-                                                onSwipeTrash = { handleSwipeTrash(row.right) },
-                                                dragModifier = dragModifierFor(row.right, "pinned"),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .fillMaxHeight(),
-                                            )
-                                        } else {
-                                            Spacer(Modifier.weight(1f))
-                                        }
+                                    } else {
+                                        Spacer(Modifier.weight(1f))
                                     }
                                 }
                             }
@@ -650,129 +733,87 @@ fun HomeScreen(
                             key = { "rec_list_${liveRecentNotes[it].id}" },
                         ) { index ->
                             val note = liveRecentNotes[index]
-                            val isDragging = draggingNoteId == note.id
-                            val scale by animateFloatAsState(
-                                targetValue = if (isDragging) 1.04f else 1f,
-                                animationSpec = tween(110),
-                                label = "drag_scale_rec",
-                            )
-                            val tilt by animateFloatAsState(
-                                targetValue = if (isDragging) 1.1f else 0f,
-                                animationSpec = tween(110),
-                                label = "drag_tilt_rec",
-                            )
+                            val isGhost = isRearranging && activeNote?.id == note.id
                             SwipeableNoteCard(
                                 note = note,
                                 wideLayout = true,
                                 isSelected = note.id in uiState.selectedNoteIds,
-                                isDragging = isDragging,
-                                swipeEnabled = !uiState.isSelectionMode && draggingNoteId == null,
+                                isDragging = false,
+                                swipeEnabled = !uiState.isSelectionMode && !isRearranging,
                                 onClick = { handleCardTap(note) },
                                 onSwipeArchive = { handleSwipeArchive(note) },
                                 onSwipeTrash = { handleSwipeTrash(note) },
                                 modifier = Modifier
-                                    .then(if (isDragging) Modifier else Modifier.animateItem())
-                                    .zIndex(if (isDragging) 20f else 0f)
-                                    .graphicsLayer {
-                                        translationY = if (isDragging) dragOffsetY else 0f
-                                        scaleX = scale
-                                        scaleY = scale
-                                        rotationZ = tilt
-                                    }
-                                    .then(dragModifierFor(note, "recent")),
+                                    .animateItem()
+                                    .alpha(if (isGhost) 0.25f else 1f)
+                                    .then(trackBoundsModifier(note.id)),
                             )
                         }
                     } else {
                         val rows = buildMixedGridRows(liveRecentNotes)
                         items(
                             count = rows.size,
-                            key = { idx ->
-                                when (val r = rows[idx]) {
-                                    is GridRow.SingleWide -> "rec_wide_${r.note.id}"
-                                    is GridRow.PairRow -> "rec_pair_${r.left.id}_${r.right?.id.orEmpty()}"
-                                }
-                            },
+                            key = { idx -> "rec_grid_row_$idx" },
                         ) { idx ->
-                            when (val row = rows[idx]) {
+                            val row = rows[idx]
+                            when (row) {
                                 is GridRow.SingleWide -> {
-                                    val isDragging = draggingNoteId == row.note.id
-                                    val scale by animateFloatAsState(
-                                        targetValue = if (isDragging) 1.04f else 1f,
-                                        animationSpec = tween(110),
-                                        label = "drag_scale_rec_w",
-                                    )
-                                    val tilt by animateFloatAsState(
-                                        targetValue = if (isDragging) 1.1f else 0f,
-                                        animationSpec = tween(110),
-                                        label = "drag_tilt_rec_w",
-                                    )
+                                    val isGhost = isRearranging && activeNote?.id == row.note.id
                                     SwipeableNoteCard(
                                         note = row.note,
                                         wideLayout = true,
                                         isSelected = row.note.id in uiState.selectedNoteIds,
-                                        isDragging = isDragging,
-                                        swipeEnabled = !uiState.isSelectionMode && draggingNoteId == null,
+                                        isDragging = false,
+                                        swipeEnabled = !uiState.isSelectionMode && !isRearranging,
                                         onClick = { handleCardTap(row.note) },
                                         onSwipeArchive = { handleSwipeArchive(row.note) },
                                         onSwipeTrash = { handleSwipeTrash(row.note) },
                                         modifier = Modifier
-                                            .then(if (isDragging) Modifier else Modifier.animateItem())
-                                            .zIndex(if (isDragging) 20f else 0f)
-                                            .graphicsLayer {
-                                                translationX = if (isDragging) dragOffsetX else 0f
-                                                translationY = if (isDragging) dragOffsetY else 0f
-                                                scaleX = scale
-                                                scaleY = scale
-                                                rotationZ = tilt
-                                            }
-                                            .then(dragModifierFor(row.note, "recent")),
+                                            .alpha(if (isGhost) 0.25f else 1f)
+                                            .then(trackBoundsModifier(row.note.id)),
                                     )
                                 }
-                                is GridRow.PairRow -> {
-                                    val rowContainsDrag = draggingNoteId == row.left.id || draggingNoteId == row.right?.id
-                                    Row(
+                                is GridRow.PairRow -> Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(IntrinsicSize.Min),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    val leftGhost = isRearranging && activeNote?.id == row.left.id
+                                    SwipeableNoteCard(
+                                        note = row.left,
+                                        wideLayout = false,
+                                        isSelected = row.left.id in uiState.selectedNoteIds,
+                                        isDragging = false,
+                                        swipeEnabled = !uiState.isSelectionMode && !isRearranging,
+                                        onClick = { handleCardTap(row.left) },
+                                        onSwipeArchive = { handleSwipeArchive(row.left) },
+                                        onSwipeTrash = { handleSwipeTrash(row.left) },
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(IntrinsicSize.Min)
-                                            .zIndex(if (rowContainsDrag) 20f else 0f),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        GridDraggableSwipeCard(
-                                            note = row.left,
-                                            section = "recent",
-                                            isSelected = row.left.id in uiState.selectedNoteIds,
-                                            isDragging = draggingNoteId == row.left.id,
-                                            swipeEnabled = !uiState.isSelectionMode && draggingNoteId == null,
-                                            dragOffsetX = if (draggingNoteId == row.left.id) dragOffsetX else 0f,
-                                            dragOffsetY = if (draggingNoteId == row.left.id) dragOffsetY else 0f,
-                                            onClick = { handleCardTap(row.left) },
-                                            onSwipeArchive = { handleSwipeArchive(row.left) },
-                                            onSwipeTrash = { handleSwipeTrash(row.left) },
-                                            dragModifier = dragModifierFor(row.left, "recent"),
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                            .alpha(if (leftGhost) 0.25f else 1f)
+                                            .then(trackBoundsModifier(row.left.id)),
+                                    )
+                                    if (row.right != null) {
+                                        val rightGhost = isRearranging && activeNote?.id == row.right.id
+                                        SwipeableNoteCard(
+                                            note = row.right,
+                                            wideLayout = false,
+                                            isSelected = row.right.id in uiState.selectedNoteIds,
+                                            isDragging = false,
+                                            swipeEnabled = !uiState.isSelectionMode && !isRearranging,
+                                            onClick = { handleCardTap(row.right) },
+                                            onSwipeArchive = { handleSwipeArchive(row.right) },
+                                            onSwipeTrash = { handleSwipeTrash(row.right) },
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .fillMaxHeight(),
+                                                .fillMaxHeight()
+                                                .alpha(if (rightGhost) 0.25f else 1f)
+                                                .then(trackBoundsModifier(row.right.id)),
                                         )
-                                        if (row.right != null) {
-                                            GridDraggableSwipeCard(
-                                                note = row.right,
-                                                section = "recent",
-                                                isSelected = row.right.id in uiState.selectedNoteIds,
-                                                isDragging = draggingNoteId == row.right.id,
-                                                swipeEnabled = !uiState.isSelectionMode && draggingNoteId == null,
-                                                dragOffsetX = if (draggingNoteId == row.right.id) dragOffsetX else 0f,
-                                                dragOffsetY = if (draggingNoteId == row.right.id) dragOffsetY else 0f,
-                                                onClick = { handleCardTap(row.right) },
-                                                onSwipeArchive = { handleSwipeArchive(row.right) },
-                                                onSwipeTrash = { handleSwipeTrash(row.right) },
-                                                dragModifier = dragModifierFor(row.right, "recent"),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .fillMaxHeight(),
-                                            )
-                                        } else {
-                                            Spacer(Modifier.weight(1f))
-                                        }
+                                    } else {
+                                        Spacer(Modifier.weight(1f))
                                     }
                                 }
                             }
@@ -801,9 +842,41 @@ fun HomeScreen(
             }
         }
 
+        // Floating dragged card overlay (rendered ABOVE LazyColumn so it NEVER disappears or clips!)
+        val floatingNote = activeNote
+        if (isRearranging && floatingNote != null && overlayWidthPx > 0f && overlayHeightPx > 0f) {
+            val offsetX = (pointerRootX - grabAnchorX - rootOriginX).roundToInt()
+            val offsetY = (pointerRootY - grabAnchorY - rootOriginY).roundToInt()
+            val widthDp = with(density) { overlayWidthPx.toDp() }
+            val heightDp = with(density) { overlayHeightPx.toDp() }
+
+            Box(
+                modifier = Modifier
+                    .zIndex(30f)
+                    .offset { IntOffset(offsetX, offsetY) }
+                    .width(widthDp)
+                    .height(heightDp)
+                    .graphicsLayer {
+                        scaleX = overlayScale
+                        scaleY = overlayScale
+                        rotationZ = overlayTilt
+                    },
+            ) {
+                NoteCard(
+                    note = floatingNote,
+                    wideLayout = activeNoteWide,
+                    isSelected = false,
+                    isDragging = true,
+                    onClick = {},
+                    onLongClick = null,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
         // Contextual Multi-Select Action Bar (covers the Home header and its black divider line cleanly)
         AnimatedVisibility(
-            visible = uiState.isSelectionMode,
+            visible = uiState.isSelectionMode && !isRearranging,
             enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
             exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
             modifier = Modifier
@@ -896,7 +969,7 @@ fun HomeScreen(
 
         // Floating + New Note Button
         AnimatedVisibility(
-            visible = !uiState.isSelectionMode,
+            visible = !uiState.isSelectionMode && !isRearranging,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -977,53 +1050,6 @@ fun HomeScreen(
             onDismiss = { showSortDialog = false },
         )
     }
-}
-
-@Composable
-private fun GridDraggableSwipeCard(
-    note: Note,
-    section: String,
-    isSelected: Boolean,
-    isDragging: Boolean,
-    swipeEnabled: Boolean,
-    dragOffsetX: Float,
-    dragOffsetY: Float,
-    onClick: () -> Unit,
-    onSwipeArchive: () -> Unit,
-    onSwipeTrash: () -> Unit,
-    dragModifier: Modifier,
-    modifier: Modifier = Modifier,
-) {
-    val scale by animateFloatAsState(
-        targetValue = if (isDragging) 1.05f else 1f,
-        animationSpec = tween(110),
-        label = "grid_drag_scale_$section",
-    )
-    val tilt by animateFloatAsState(
-        targetValue = if (isDragging) 1.5f else 0f,
-        animationSpec = tween(110),
-        label = "grid_drag_tilt_$section",
-    )
-    SwipeableNoteCard(
-        note = note,
-        wideLayout = false,
-        isSelected = isSelected,
-        isDragging = isDragging,
-        swipeEnabled = swipeEnabled,
-        onClick = onClick,
-        onSwipeArchive = onSwipeArchive,
-        onSwipeTrash = onSwipeTrash,
-        modifier = modifier
-            .zIndex(if (isDragging) 20f else 0f)
-            .graphicsLayer {
-                translationX = if (isDragging) dragOffsetX else 0f
-                translationY = if (isDragging) dragOffsetY else 0f
-                scaleX = scale
-                scaleY = scale
-                rotationZ = tilt
-            }
-            .then(dragModifier),
-    )
 }
 
 /**
@@ -1180,7 +1206,7 @@ private fun SwipeableNoteCard(
             isSelected = isSelected,
             isDragging = isDragging,
             onClick = onClick,
-            onLongClick = null, // Handled cleanly by dragModifierFor so drag NEVER cancels!
+            onLongClick = null, // Handled by outer Box so gesture NEVER cancels on reorder!
             modifier = Modifier
                 .then(if (wideLayout) Modifier.fillMaxWidth() else Modifier.fillMaxSize())
                 .graphicsLayer {

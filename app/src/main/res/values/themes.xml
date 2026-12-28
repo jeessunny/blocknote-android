@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.BlockNote" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/blocknote_surface</item>
+    </style>
+
+    <style name="Theme.BlockNote.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/blocknote_surface</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="postSplashScreenTheme">@style/Theme.BlockNote</item>
+    </style>
+</resources>

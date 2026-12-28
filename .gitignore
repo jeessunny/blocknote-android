@@ -1,0 +1,21 @@
+# Android / Gradle
+*.iml
+.gradle/
+.idea/
+local.properties
+.DS_Store
+build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Signing secrets (NEVER commit!)
+*.jks
+*.keystore
+keystore.properties
+signing/

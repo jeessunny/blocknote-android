@@ -5,7 +5,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,18 +32,19 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.SearchOff
+import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material3.HorizontalDivider
@@ -57,17 +60,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
 import com.blocknote.app.BuildConfig
 import com.blocknote.app.data.model.Note
-import com.blocknote.app.data.model.NoteColor
 import com.blocknote.app.data.model.SortOrder
 import com.blocknote.app.ui.components.BrutalBadge
 import com.blocknote.app.ui.components.BrutalButton
@@ -120,10 +120,13 @@ fun HomeScreen(
     onResetFilters: () -> Unit,
     onToggleLayout: () -> Unit,
     onSortOrderChange: (SortOrder) -> Unit,
-    onTogglePin: (Note) -> Unit,
-    onChangeColor: (Note, NoteColor) -> Unit,
-    onArchiveNote: (Note) -> Unit,
-    onTrashNote: (Note) -> Unit,
+    onStartSelection: (String) -> Unit,
+    onToggleSelection: (String) -> Unit,
+    onToggleSelectAllVisible: () -> Unit,
+    onClearSelection: () -> Unit,
+    onPinSelected: () -> Unit,
+    onArchiveSelected: () -> Unit,
+    onTrashSelected: () -> Unit,
     onOpenNewNote: () -> Unit,
     onOpenNote: (String) -> Unit,
     onOpenArchive: () -> Unit,
@@ -134,10 +137,28 @@ fun HomeScreen(
     val focusManager = LocalFocusManager.current
     var drawerOpen by remember { mutableStateOf(false) }
     var showSortDialog by remember { mutableStateOf(false) }
-    var quickActionNote by remember { mutableStateOf<Note?>(null) }
 
-    BackHandler(enabled = drawerOpen) {
-        drawerOpen = false
+    BackHandler(enabled = drawerOpen || uiState.isSelectionMode) {
+        when {
+            drawerOpen -> drawerOpen = false
+            uiState.isSelectionMode -> onClearSelection()
+        }
+    }
+
+    val handleCardTap: (Note) -> Unit = { note ->
+        if (uiState.isSelectionMode) {
+            onToggleSelection(note.id)
+        } else {
+            onOpenNote(note.id)
+        }
+    }
+
+    val handleCardLongPress: (Note) -> Unit = { note ->
+        if (uiState.isSelectionMode) {
+            onToggleSelection(note.id)
+        } else {
+            onStartSelection(note.id)
+        }
     }
 
     Box(
@@ -156,81 +177,81 @@ fun HomeScreen(
                         .padding(bottom = 80.dp),
                 )
             },
-            topBar = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(palette.surface)
-                        .statusBarsPadding(),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            BrutalIconButton(
-                                icon = Icons.Outlined.EditNote,
-                                contentDescription = "Open menu",
-                                onClick = { drawerOpen = true },
-                                containerColor = palette.primaryContainer,
-                                contentColor = palette.onPrimaryContainer,
-                                size = 36.dp,
-                                iconSize = 20.dp,
-                                cornerRadius = 4.dp,
-                                shadowOffset = 2.dp,
-                            )
-                            Text(
-                                text = "BLOCKNOTE",
-                                style = MaterialTheme.typography.displayMedium.copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                ),
-                                color = palette.onSurface,
-                            )
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            BrutalIconButton(
-                                icon = if (uiState.isListMode) Icons.Outlined.GridView else Icons.Outlined.ViewAgenda,
-                                contentDescription = if (uiState.isListMode) "Switch to grid view" else "Switch to list view",
-                                onClick = onToggleLayout,
-                                containerColor = palette.surfaceElevated,
-                                contentColor = palette.onSurface,
-                            )
-                            // Top-right Sort button (replaces Settings gear; Settings lives in sidebar)
-                            BrutalIconButton(
-                                icon = Icons.AutoMirrored.Outlined.Sort,
-                                contentDescription = "Sort notes (${uiState.sortOrder.label})",
-                                onClick = { showSortDialog = true },
-                                containerColor = palette.noteButter,
-                                contentColor = palette.onNoteButter,
-                            )
-                        }
-                    }
-                    HorizontalDivider(thickness = 2.dp, color = palette.outline)
-                }
-            },
         ) { innerPadding ->
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding),
+                    .padding(innerPadding)
+                    .statusBarsPadding(),
                 contentPadding = PaddingValues(
                     start = 16.dp,
                     end = 16.dp,
-                    top = 16.dp,
+                    top = 0.dp,
                     bottom = 116.dp,
                 ),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                // Search + filter chips
+                // Scrollable Home header — hides cleanly when scrolling down!
+                item(key = "home_header") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                BrutalIconButton(
+                                    icon = Icons.Outlined.EditNote,
+                                    contentDescription = "Open menu",
+                                    onClick = { drawerOpen = true },
+                                    containerColor = palette.primaryContainer,
+                                    contentColor = palette.onPrimaryContainer,
+                                    size = 36.dp,
+                                    iconSize = 20.dp,
+                                    cornerRadius = 5.dp,
+                                    shadowOffset = 2.dp,
+                                )
+                                Text(
+                                    text = "BLOCKNOTE",
+                                    style = MaterialTheme.typography.displayMedium.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                    ),
+                                    color = palette.onSurface,
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                BrutalIconButton(
+                                    icon = if (uiState.isListMode) Icons.Outlined.GridView else Icons.Outlined.ViewAgenda,
+                                    contentDescription = if (uiState.isListMode) "Switch to grid view" else "Switch to list view",
+                                    onClick = onToggleLayout,
+                                    containerColor = palette.surfaceElevated,
+                                    contentColor = palette.onSurface,
+                                )
+                                BrutalIconButton(
+                                    icon = Icons.AutoMirrored.Outlined.Sort,
+                                    contentDescription = "Sort notes (${uiState.sortOrder.label})",
+                                    onClick = { showSortDialog = true },
+                                    containerColor = palette.noteButter,
+                                    contentColor = palette.onNoteButter,
+                                )
+                            }
+                        }
+                        HorizontalDivider(thickness = 2.dp, color = palette.outline)
+                    }
+                }
+
+                // Search + filter chips (generous shadow/animation breathing room)
                 item(key = "search_and_chips") {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         BrutalSearchBar(
@@ -242,8 +263,8 @@ fun HomeScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState())
-                                .padding(bottom = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                .padding(start = 2.dp, end = 6.dp, top = 2.dp, bottom = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             BrutalChip(
                                 label = "ALL (${uiState.totalActiveCount})",
@@ -288,8 +309,9 @@ fun HomeScreen(
                             NoteCard(
                                 note = note,
                                 wideLayout = true,
-                                onClick = { onOpenNote(note.id) },
-                                onLongClick = { quickActionNote = note },
+                                isSelected = note.id in uiState.selectedNoteIds,
+                                onClick = { handleCardTap(note) },
+                                onLongClick = { handleCardLongPress(note) },
                             )
                         }
                     } else {
@@ -307,8 +329,9 @@ fun HomeScreen(
                                 is GridRow.SingleWide -> NoteCard(
                                     note = row.note,
                                     wideLayout = true,
-                                    onClick = { onOpenNote(row.note.id) },
-                                    onLongClick = { quickActionNote = row.note },
+                                    isSelected = row.note.id in uiState.selectedNoteIds,
+                                    onClick = { handleCardTap(row.note) },
+                                    onLongClick = { handleCardLongPress(row.note) },
                                 )
                                 is GridRow.PairRow -> Row(
                                     modifier = Modifier
@@ -319,8 +342,9 @@ fun HomeScreen(
                                     NoteCard(
                                         note = row.left,
                                         wideLayout = false,
-                                        onClick = { onOpenNote(row.left.id) },
-                                        onLongClick = { quickActionNote = row.left },
+                                        isSelected = row.left.id in uiState.selectedNoteIds,
+                                        onClick = { handleCardTap(row.left) },
+                                        onLongClick = { handleCardLongPress(row.left) },
                                         modifier = Modifier
                                             .weight(1f)
                                             .fillMaxHeight(),
@@ -329,8 +353,9 @@ fun HomeScreen(
                                         NoteCard(
                                             note = row.right,
                                             wideLayout = false,
-                                            onClick = { onOpenNote(row.right.id) },
-                                            onLongClick = { quickActionNote = row.right },
+                                            isSelected = row.right.id in uiState.selectedNoteIds,
+                                            onClick = { handleCardTap(row.right) },
+                                            onLongClick = { handleCardLongPress(row.right) },
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .fillMaxHeight(),
@@ -368,8 +393,9 @@ fun HomeScreen(
                             NoteCard(
                                 note = note,
                                 wideLayout = true,
-                                onClick = { onOpenNote(note.id) },
-                                onLongClick = { quickActionNote = note },
+                                isSelected = note.id in uiState.selectedNoteIds,
+                                onClick = { handleCardTap(note) },
+                                onLongClick = { handleCardLongPress(note) },
                             )
                         }
                     } else {
@@ -387,8 +413,9 @@ fun HomeScreen(
                                 is GridRow.SingleWide -> NoteCard(
                                     note = row.note,
                                     wideLayout = true,
-                                    onClick = { onOpenNote(row.note.id) },
-                                    onLongClick = { quickActionNote = row.note },
+                                    isSelected = row.note.id in uiState.selectedNoteIds,
+                                    onClick = { handleCardTap(row.note) },
+                                    onLongClick = { handleCardLongPress(row.note) },
                                 )
                                 is GridRow.PairRow -> Row(
                                     modifier = Modifier
@@ -399,8 +426,9 @@ fun HomeScreen(
                                     NoteCard(
                                         note = row.left,
                                         wideLayout = false,
-                                        onClick = { onOpenNote(row.left.id) },
-                                        onLongClick = { quickActionNote = row.left },
+                                        isSelected = row.left.id in uiState.selectedNoteIds,
+                                        onClick = { handleCardTap(row.left) },
+                                        onLongClick = { handleCardLongPress(row.left) },
                                         modifier = Modifier
                                             .weight(1f)
                                             .fillMaxHeight(),
@@ -409,8 +437,9 @@ fun HomeScreen(
                                         NoteCard(
                                             note = row.right,
                                             wideLayout = false,
-                                            onClick = { onOpenNote(row.right.id) },
-                                            onLongClick = { quickActionNote = row.right },
+                                            isSelected = row.right.id in uiState.selectedNoteIds,
+                                            onClick = { handleCardTap(row.right) },
+                                            onLongClick = { handleCardLongPress(row.right) },
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .fillMaxHeight(),
@@ -445,21 +474,120 @@ fun HomeScreen(
             }
         }
 
-        // Floating + New Note Button
-        BrutalButton(
-            label = "New Note",
-            icon = Icons.Outlined.Add,
-            onClick = onOpenNewNote,
-            containerColor = palette.primaryContainer,
-            contentColor = palette.onPrimaryContainer,
-            shadowOffset = 4.dp,
-            padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+        // Contextual Multi-Select Action Bar (only appears when 1+ notes are selected)
+        AnimatedVisibility(
+            visible = uiState.isSelectionMode,
+            enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .zIndex(8f),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.noteButter)
+                    .statusBarsPadding(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        BrutalIconButton(
+                            icon = Icons.Outlined.Close,
+                            contentDescription = "Exit selection",
+                            onClick = onClearSelection,
+                            containerColor = palette.surfaceElevated,
+                            contentColor = palette.onSurface,
+                            size = 36.dp,
+                            iconSize = 18.dp,
+                            shadowOffset = 2.dp,
+                        )
+                        BrutalBadge(
+                            text = "${uiState.selectedNoteIds.size} selected",
+                            backgroundColor = palette.noteWhite,
+                            contentColor = palette.onNoteButter,
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        BrutalIconButton(
+                            icon = Icons.Outlined.SelectAll,
+                            contentDescription = "Select all visible notes",
+                            onClick = onToggleSelectAllVisible,
+                            containerColor = palette.surfaceElevated,
+                            contentColor = palette.onSurface,
+                            size = 36.dp,
+                            iconSize = 18.dp,
+                            shadowOffset = 2.dp,
+                        )
+                        BrutalIconButton(
+                            icon = if (uiState.allSelectedArePinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                            contentDescription = if (uiState.allSelectedArePinned) "Unpin selected" else "Pin selected",
+                            onClick = onPinSelected,
+                            containerColor = palette.surfaceElevated,
+                            contentColor = palette.onSurface,
+                            size = 36.dp,
+                            iconSize = 18.dp,
+                            shadowOffset = 2.dp,
+                        )
+                        BrutalIconButton(
+                            icon = Icons.Outlined.Inventory2,
+                            contentDescription = "Archive selected",
+                            onClick = onArchiveSelected,
+                            containerColor = palette.noteSky,
+                            contentColor = palette.onNoteSky,
+                            size = 36.dp,
+                            iconSize = 18.dp,
+                            shadowOffset = 2.dp,
+                        )
+                        BrutalIconButton(
+                            icon = Icons.Outlined.DeleteOutline,
+                            contentDescription = "Move selected to trash",
+                            onClick = onTrashSelected,
+                            containerColor = palette.errorContainer,
+                            contentColor = palette.onErrorContainer,
+                            size = 36.dp,
+                            iconSize = 18.dp,
+                            shadowOffset = 2.dp,
+                        )
+                    }
+                }
+                HorizontalDivider(thickness = 2.dp, color = palette.outline)
+            }
+        }
+
+        // Floating + New Note Button (hidden during multi-select so bottom cards remain easy to tap)
+        AnimatedVisibility(
+            visible = !uiState.isSelectionMode,
+            enter = fadeIn(),
+            exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
                 .padding(end = 16.dp, bottom = 20.dp)
                 .zIndex(2f),
-        )
+        ) {
+            BrutalButton(
+                label = "New Note",
+                icon = Icons.Outlined.Add,
+                onClick = onOpenNewNote,
+                containerColor = palette.primaryContainer,
+                contentColor = palette.onPrimaryContainer,
+                shadowOffset = 4.dp,
+                padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+            )
+        }
 
         // Sidebar Drawer overlay
         AnimatedVisibility(
@@ -522,29 +650,6 @@ fun HomeScreen(
             onDismiss = { showSortDialog = false },
         )
     }
-
-    quickActionNote?.let { target ->
-        QuickActionsDialog(
-            note = target,
-            onTogglePin = {
-                quickActionNote = null
-                onTogglePin(target)
-            },
-            onChangeColor = { color ->
-                quickActionNote = target.copy(color = color)
-                onChangeColor(target, color)
-            },
-            onArchive = {
-                quickActionNote = null
-                onArchiveNote(target)
-            },
-            onTrash = {
-                quickActionNote = null
-                onTrashNote(target)
-            },
-            onDismiss = { quickActionNote = null },
-        )
-    }
 }
 
 @Composable
@@ -597,107 +702,6 @@ private fun SortOptionsDialog(
                                 )
                             }
                         }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuickActionsDialog(
-    note: Note,
-    onTogglePin: () -> Unit,
-    onChangeColor: (NoteColor) -> Unit,
-    onArchive: () -> Unit,
-    onTrash: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val palette = BlockNoteThemeTokens.palette
-    Dialog(onDismissRequest = onDismiss) {
-        BrutalSurface(
-            modifier = Modifier.fillMaxWidth(),
-            backgroundColor = palette.surface,
-            cornerRadius = 12.dp,
-            shadowOffset = 6.dp,
-            contentPadding = PaddingValues(20.dp),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text(
-                    text = note.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = palette.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-
-                // Quick color swatches
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    NoteColor.entries.forEach { color ->
-                        val selected = color == note.color
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(palette.noteBackground(color), CircleShape)
-                                .border(
-                                    width = if (selected) 3.dp else 1.5.dp,
-                                    color = palette.outline,
-                                    shape = CircleShape,
-                                )
-                                .clickable { onChangeColor(color) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (selected) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Check,
-                                    contentDescription = "${color.label} selected",
-                                    tint = palette.noteContent(color),
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                HorizontalDivider(thickness = 1.dp, color = palette.outlineVariant)
-
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    BrutalButton(
-                        label = if (note.isPinned) "Unpin Note" else "Pin Note",
-                        icon = if (note.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                        onClick = onTogglePin,
-                        containerColor = palette.noteButter,
-                        contentColor = palette.onNoteButter,
-                        shadowOffset = 2.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        BrutalButton(
-                            label = "Archive",
-                            icon = Icons.Outlined.Inventory2,
-                            onClick = onArchive,
-                            containerColor = palette.noteSky,
-                            contentColor = palette.onNoteSky,
-                            shadowOffset = 2.dp,
-                            modifier = Modifier.weight(1f),
-                        )
-                        BrutalButton(
-                            label = "Trash",
-                            icon = Icons.Outlined.DeleteOutline,
-                            onClick = onTrash,
-                            containerColor = palette.errorContainer,
-                            contentColor = palette.onErrorContainer,
-                            shadowOffset = 2.dp,
-                            modifier = Modifier.weight(1f),
-                        )
                     }
                 }
             }
@@ -783,7 +787,7 @@ private fun HomeSidebarDrawer(
                         contentColor = palette.onPrimaryContainer,
                         size = 36.dp,
                         iconSize = 20.dp,
-                        cornerRadius = 4.dp,
+                        cornerRadius = 5.dp,
                         shadowOffset = 2.dp,
                     )
                     Text(

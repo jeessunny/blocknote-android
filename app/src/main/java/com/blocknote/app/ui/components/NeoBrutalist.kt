@@ -1,11 +1,13 @@
 package com.blocknote.app.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -18,7 +20,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,6 +48,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -61,29 +63,57 @@ import androidx.compose.ui.window.Dialog
 import com.blocknote.app.ui.theme.BlockNoteThemeTokens
 
 /**
- * Draws a crisp, zero-blur hard offset shadow behind any rounded container.
+ * Draws a razor-sharp zero-blur hard offset shadow and concentric border + fill inside a single
+ * Canvas pass so there is NEVER a white anti-aliasing seam at rounded corners.
  */
-fun Modifier.brutalShadow(
+private fun Modifier.brutalBox(
+    backgroundColor: Color,
+    borderColor: Color,
     shadowColor: Color,
-    offsetX: Dp = 4.dp,
-    offsetY: Dp = 4.dp,
-    cornerRadius: Dp = 8.dp,
+    borderWidth: Dp,
+    cornerRadius: Dp,
+    shadowOffset: Dp,
 ): Modifier = drawBehind {
-    val ox = offsetX.toPx()
-    val oy = offsetY.toPx()
-    if (ox != 0f || oy != 0f) {
-        val r = cornerRadius.toPx()
+    val ox = shadowOffset.toPx()
+    val oy = shadowOffset.toPx()
+    val bw = borderWidth.toPx().coerceAtLeast(0f)
+    val outerR = cornerRadius.toPx().coerceAtLeast(0f)
+    val innerR = (outerR - bw).coerceAtLeast(0f)
+
+    // 1. Solid hard offset shadow (exact same outer geometry shifted by shadowOffset)
+    if (ox > 0f || oy > 0f) {
         drawRoundRect(
             color = shadowColor,
             topLeft = Offset(ox, oy),
             size = size,
-            cornerRadius = CornerRadius(r, r),
+            cornerRadius = CornerRadius(outerR, outerR),
+        )
+    }
+
+    // 2. Opaque outer border shell (eliminates any anti-alias gap between border & shadow/bg)
+    drawRoundRect(
+        color = borderColor,
+        topLeft = Offset.Zero,
+        size = size,
+        cornerRadius = CornerRadius(outerR, outerR),
+    )
+
+    // 3. Concentric inner fill inset cleanly by borderWidth
+    val innerW = (size.width - bw * 2f).coerceAtLeast(0f)
+    val innerH = (size.height - bw * 2f).coerceAtLeast(0f)
+    if (innerW > 0f && innerH > 0f) {
+        drawRoundRect(
+            color = backgroundColor,
+            topLeft = Offset(bw, bw),
+            size = androidx.compose.ui.geometry.Size(innerW, innerH),
+            cornerRadius = CornerRadius(innerR, innerR),
         )
     }
 }
 
 /**
- * Tactile Neo-Brutalist surface with hard offset shadow, crisp border, and 90ms press displacement.
+ * Tactile Neo-Brutalist surface with pixel-aligned offset shadow, zero white corner seam,
+ * and smooth GPU-accelerated press displacement.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -104,30 +134,32 @@ fun BrutalSurface(
     val isPressed by interactionSource.collectIsPressedAsState()
     val haptics = LocalHapticFeedback.current
     val isInteractive = onClick != null || onLongClick != null
-    val targetPress = if (isPressed && isInteractive) (shadowOffset / 2f) else 0.dp
+    val targetPress = if (isPressed && isInteractive) (shadowOffset * 0.6f) else 0.dp
     val pressShift by animateDpAsState(
         targetValue = targetPress,
-        animationSpec = tween(durationMillis = 90),
+        animationSpec = tween(durationMillis = 85),
         label = "brutal_press",
     )
     val effectiveShadow = (shadowOffset - pressShift).coerceAtLeast(0.dp)
-    val shape = RoundedCornerShape(cornerRadius)
+    val innerClipShape = RoundedCornerShape((cornerRadius - borderWidth).coerceAtLeast(0.dp))
 
     Box(
         modifier = modifier
-            .offset {
-                val px = pressShift.roundToPx()
-                androidx.compose.ui.unit.IntOffset(px, px)
+            .graphicsLayer {
+                val shiftPx = pressShift.toPx()
+                translationX = shiftPx
+                translationY = shiftPx
             }
-            .brutalShadow(
+            .brutalBox(
+                backgroundColor = backgroundColor,
+                borderColor = borderColor,
                 shadowColor = shadowColor,
-                offsetX = effectiveShadow,
-                offsetY = effectiveShadow,
+                borderWidth = borderWidth,
                 cornerRadius = cornerRadius,
+                shadowOffset = effectiveShadow,
             )
-            .clip(shape)
-            .background(backgroundColor, shape)
-            .border(BorderStroke(borderWidth, borderColor), shape)
+            .padding(borderWidth)
+            .clip(innerClipShape)
             .then(
                 if (onLongClick != null) {
                     Modifier.combinedClickable(
@@ -238,11 +270,16 @@ fun BrutalBadge(
     contentColor: Color = BlockNoteThemeTokens.palette.badgeText,
     borderColor: Color = BlockNoteThemeTokens.palette.outline,
 ) {
-    val shape = RoundedCornerShape(4.dp)
     Box(
         modifier = modifier
-            .background(backgroundColor, shape)
-            .border(1.dp, borderColor, shape)
+            .brutalBox(
+                backgroundColor = backgroundColor,
+                borderColor = borderColor,
+                shadowColor = Color.Transparent,
+                borderWidth = 1.dp,
+                cornerRadius = 4.dp,
+                shadowOffset = 0.dp,
+            )
             .padding(horizontal = 7.dp, vertical = 3.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -265,14 +302,33 @@ fun BrutalChip(
     leadingIcon: ImageVector? = null,
 ) {
     val palette = BlockNoteThemeTokens.palette
-    val bg = if (selected) palette.chipActiveBg else palette.chipInactiveBg
-    val fg = if (selected) palette.chipActiveText else palette.chipInactiveText
+    val bg by animateColorAsState(
+        targetValue = if (selected) palette.chipActiveBg else palette.chipInactiveBg,
+        animationSpec = tween(durationMillis = 150),
+        label = "chip_bg",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) palette.chipActiveText else palette.chipInactiveText,
+        animationSpec = tween(durationMillis = 150),
+        label = "chip_fg",
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 1.03f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "chip_scale",
+    )
 
     BrutalSurface(
-        modifier = modifier,
+        modifier = modifier.graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        },
         backgroundColor = bg,
-        cornerRadius = 4.dp,
-        shadowOffset = 2.dp,
+        cornerRadius = 5.dp,
+        shadowOffset = if (selected) 3.dp else 2.dp,
         onClick = onClick,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
     ) {

@@ -62,6 +62,7 @@ import com.blocknote.app.ui.components.BrutalIconButton
 import com.blocknote.app.ui.components.BrutalSnackbarHost
 import com.blocknote.app.ui.components.BrutalSurface
 import com.blocknote.app.ui.theme.BlockNoteThemeTokens
+import com.blocknote.app.update.UpdateState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -70,6 +71,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun SettingsScreen(
     uiState: SettingsUiState,
+    updateState: UpdateState,
     onBack: () -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
     onDefaultLayoutChange: (LayoutMode) -> Unit,
@@ -80,6 +82,7 @@ fun SettingsScreen(
     onBuildBackupJson: suspend () -> String,
     onImportBackupJson: (String) -> Unit,
     onResetWelcomeNote: () -> Unit,
+    onCheckForUpdates: () -> Unit,
     onNotify: (String) -> Unit,
     onClearMessage: () -> Unit,
 ) {
@@ -432,7 +435,7 @@ fun SettingsScreen(
                 )
             }
 
-            // About footer card with dynamic alpha version
+            // About & Updates footer card
             BrutalSurface(
                 modifier = Modifier.fillMaxWidth(),
                 backgroundColor = palette.noteButter,
@@ -440,27 +443,45 @@ fun SettingsScreen(
                 shadowOffset = 4.dp,
                 contentPadding = PaddingValues(16.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "BLOCKNOTE",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = palette.onNoteButter,
-                        )
-                        Text(
-                            text = "Tactile offline-first notes built with Kotlin & Compose.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.onNoteButter.copy(alpha = 0.85f),
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        ) {
+                            Text(
+                                text = "BLOCKNOTE",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = palette.onNoteButter,
+                            )
+                            Text(
+                                text = "Tactile offline-first notes built with Kotlin & Compose.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.onNoteButter.copy(alpha = 0.85f),
+                            )
+                        }
+                        BrutalBadge(
+                            text = "V${BuildConfig.VERSION_NAME}",
+                            backgroundColor = palette.noteWhite,
+                            contentColor = palette.onNoteButter,
                         )
                     }
-                    BrutalBadge(
-                        text = "V${BuildConfig.VERSION_NAME}",
-                        backgroundColor = palette.noteWhite,
+                    BrutalButton(
+                        label = when (updateState) {
+                            is UpdateState.Checking -> "Checking..."
+                            is UpdateState.UpToDate -> "Up to date"
+                            is UpdateState.Downloading -> "Downloading update..."
+                            else -> "Check for Updates"
+                        },
+                        onClick = onCheckForUpdates,
+                        containerColor = palette.noteWhite,
                         contentColor = palette.onNoteButter,
+                        shadowOffset = 2.dp,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }

@@ -5,7 +5,6 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.blocknote.app.data.model.LayoutMode
 import com.blocknote.app.data.model.Note
-import com.blocknote.app.data.model.NoteColor
 import com.blocknote.app.data.model.SortOrder
 import com.blocknote.app.data.prefs.SettingsDataSource
 import com.blocknote.app.data.repository.NotesDataSource
@@ -15,6 +14,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 enum class HomeFilterKey(val slug: String, val label: String) {
@@ -31,16 +31,25 @@ data class HomeUiState(
     val pinnedNotes: List<Note> = emptyList(),
     val recentNotes: List<Note> = emptyList(),
     val availableTags: List<String> = emptyList(),
+    val selectedNoteIds: Set<String> = emptySet(),
     val archivedCount: Int = 0,
     val trashedCount: Int = 0,
     val isLoaded: Boolean = false,
 ) {
+    val isSelectionMode: Boolean get() = selectedNoteIds.isNotEmpty()
+    val visibleNoteIds: Set<String> get() = (pinnedNotes + recentNotes).map { it.id }.toSet()
+    val allSelectedArePinned: Boolean
+        get() {
+            val selected = (pinnedNotes + recentNotes).filter { it.id in selectedNoteIds }
+            return selected.isNotEmpty() && selected.all { it.isPinned }
+        }
     val isEmptyResult: Boolean get() = isLoaded && pinnedNotes.isEmpty() && recentNotes.isEmpty()
 }
 
 private data class HomeFilterState(
     val query: String = "",
     val filter: String = HomeFilterKey.ALL.slug,
+    val selectedIds: Set<String> = emptySet(),
 )
 
 class HomeViewModel(
@@ -61,7 +70,6 @@ class HomeViewModel(
         val trimmedQuery = f.query.trim().lowercase()
         val tagQuery = trimmedQuery.removePrefix("#")
 
-        // If user deleted the active tag in Settings, fall back cleanly to ALL
         val validFilter = if (
             f.filter == HomeFilterKey.ALL.slug ||
             f.filter == HomeFilterKey.PINNED.slug ||
@@ -79,8 +87,9 @@ class HomeViewModel(
             } else if (trimmedQuery.startsWith("#")) {
                 note.hasTag && note.normalizedTag.lowercase().contains(tagQuery)
             } else {
+                val plainTitle = NoteBodyParser.stripFormatMarkers(note.title).lowercase()
                 val plainBody = NoteBodyParser.stripFormatMarkers(note.body).lowercase()
-                note.title.lowercase().contains(trimmedQuery) ||
+                plainTitle.contains(trimmedQuery) ||
                     plainBody.contains(trimmedQuery) ||
                     (note.hasTag && note.normalizedTag.lowercase().contains(trimmedQuery))
             }
@@ -90,11 +99,15 @@ class HomeViewModel(
         val comparator: Comparator<Note> = when (settings.sortOrder) {
             SortOrder.UPDATED -> compareByDescending<Note> { it.updatedAt }
             SortOrder.CREATED -> compareByDescending<Note> { it.createdAt }
-            SortOrder.TITLE -> compareBy<Note> { it.title.lowercase() }.thenByDescending { it.updatedAt }
+            SortOrder.TITLE -> compareBy<Note> {
+                NoteBodyParser.stripFormatMarkers(it.title).lowercase()
+            }.thenByDescending { it.updatedAt }
         }
 
         val pinned = filtered.filter { it.isPinned }.sortedWith(comparator)
         val recent = filtered.filterNot { it.isPinned }.sortedWith(comparator)
+        val activeIdSet = allActive.map { it.id }.toSet()
+        val cleanedSelection = f.selectedIds.intersect(activeIdSet)
 
         HomeUiState(
             searchQuery = f.query,
@@ -105,6 +118,7 @@ class HomeViewModel(
             pinnedNotes = pinned,
             recentNotes = recent,
             availableTags = dbTags,
+            selectedNoteIds = cleanedSelection,
             archivedCount = archivedCount,
             trashedCount = trashedCount,
             isLoaded = true,
@@ -116,15 +130,15 @@ class HomeViewModel(
     )
 
     fun onSearchQueryChange(query: String) {
-        filterState.value = filterState.value.copy(query = query)
+        filterState.update { it.copy(query = query) }
     }
 
     fun onSelectFilter(filterSlug: String) {
-        filterState.value = filterState.value.copy(filter = filterSlug.lowercase())
+        filterState.update { it.copy(filter = filterSlug.lowercase()) }
     }
 
     fun onResetFilters() {
-        filterState.value = filterState.value.copy(query = "", filter = HomeFilterKey.ALL.slug)
+        filterState.update { it.copy(query = "", filter = HomeFilterKey.ALL.slug) }
     }
 
     fun onToggleLayoutMode() {
@@ -140,39 +154,73 @@ class HomeViewModel(
         }
     }
 
-    fun onTogglePin(note: Note) {
-        viewModelScope.launch {
-            notesRepo.setPinned(note.id, !note.isPinned)
+    fun onStartSelection(noteId: String) {
+        filterState.update { it.copy(selectedIds = it.selectedIds + noteId) }
+    }
+
+    fun onToggleSelection(noteId: String) {
+        filterState.update { current ->
+            val next = if (noteId in current.selectedIds) {
+                current.selectedIds - noteId
+            } else {
+                current.selectedIds + noteId
+            }
+            current.copy(selectedIds = next)
         }
     }
 
-    fun onChangeColor(note: Note, color: NoteColor) {
-        viewModelScope.launch {
-            notesRepo.setColor(note.id, color)
+    fun onToggleSelectAllVisible() {
+        val visible = uiState.value.visibleNoteIds
+        filterState.update { current ->
+            val allSelected = visible.isNotEmpty() && visible.all { it in current.selectedIds }
+            current.copy(selectedIds = if (allSelected) emptySet() else visible)
         }
     }
 
-    fun onArchiveNote(note: Note) {
+    fun onClearSelection() {
+        filterState.update { it.copy(selectedIds = emptySet()) }
+    }
+
+    fun onPinSelected() {
+        val snapshot = uiState.value
+        val ids = snapshot.selectedNoteIds.toList()
+        if (ids.isEmpty()) return
+        val targetPinned = !snapshot.allSelectedArePinned
+        filterState.update { it.copy(selectedIds = emptySet()) }
         viewModelScope.launch {
-            notesRepo.setArchived(note.id, true)
+            ids.forEach { notesRepo.setPinned(it, targetPinned) }
         }
     }
 
-    fun onUnarchiveNote(noteId: String) {
+    fun onArchiveSelected(onDone: (List<String>) -> Unit = {}) {
+        val ids = uiState.value.selectedNoteIds.toList()
+        if (ids.isEmpty()) return
+        filterState.update { it.copy(selectedIds = emptySet()) }
         viewModelScope.launch {
-            notesRepo.setArchived(noteId, false)
+            ids.forEach { notesRepo.setArchived(it, true) }
+            onDone(ids)
         }
     }
 
-    fun onTrashNote(note: Note) {
+    fun onTrashSelected(onDone: (List<String>) -> Unit = {}) {
+        val ids = uiState.value.selectedNoteIds.toList()
+        if (ids.isEmpty()) return
+        filterState.update { it.copy(selectedIds = emptySet()) }
         viewModelScope.launch {
-            notesRepo.moveToTrash(note.id)
+            ids.forEach { notesRepo.moveToTrash(it) }
+            onDone(ids)
         }
     }
 
-    fun onRestoreFromTrash(noteId: String) {
+    fun onUnarchiveMany(ids: List<String>) {
         viewModelScope.launch {
-            notesRepo.restoreFromTrash(noteId)
+            ids.forEach { notesRepo.setArchived(it, false) }
+        }
+    }
+
+    fun onRestoreManyFromTrash(ids: List<String>) {
+        viewModelScope.launch {
+            ids.forEach { notesRepo.restoreFromTrash(it) }
         }
     }
 

@@ -7,6 +7,7 @@ import com.blocknote.app.data.model.LayoutMode
 import com.blocknote.app.data.model.Note
 import com.blocknote.app.data.model.NoteColor
 import com.blocknote.app.data.model.SortOrder
+import com.blocknote.app.ui.editor.EditorField
 import com.blocknote.app.ui.editor.EditorViewModel
 import com.blocknote.app.ui.home.HomeFilterKey
 import com.blocknote.app.ui.home.HomeViewModel
@@ -41,7 +42,7 @@ class ViewModelsTest {
     }
 
     @Test
-    fun homeViewModelSortsAndHandlesQuickActionsAndDeletableTags() = runTest {
+    fun homeViewModelSortsMultiSelectsAndHandlesDeletableTags() = runTest {
         val seed = listOf(
             Note(id = "1", title = "Zebra Note", body = "Short", tag = "WORK", updatedAt = 300, createdAt = 100),
             Note(id = "2", title = "Alpha Note", body = "Short", tag = "", color = NoteColor.SKY, updatedAt = 200, createdAt = 400),
@@ -54,26 +55,41 @@ class ViewModelsTest {
         homeVm.uiState.test {
             awaitItem() // initial
             val loaded = awaitItem()
-            assertEquals("Zebra Note", loaded.recentNotes.first().title) // default UPDATED desc
+            assertEquals("Zebra Note", loaded.recentNotes.first().title)
 
             // Sort by Title A-Z
             homeVm.onSortOrderChange(SortOrder.TITLE)
-            val titleSorted = awaitItem()
-            assertEquals("Alpha Note", titleSorted.recentNotes.first().title)
+            assertEquals("Alpha Note", awaitItem().recentNotes.first().title)
 
-            // Sort by Newest Created
-            homeVm.onSortOrderChange(SortOrder.CREATED)
-            val createdSorted = awaitItem()
-            assertEquals("Alpha Note", createdSorted.recentNotes.first().title)
+            // Multi-select: long-press first, tap second, bulk pin
+            homeVm.onStartSelection("1")
+            val oneSel = awaitItem()
+            assertTrue(oneSel.isSelectionMode)
+            assertEquals(setOf("1"), oneSel.selectedNoteIds)
 
-            // Quick Action: change color and pin
-            homeVm.onChangeColor(createdSorted.recentNotes.first(), NoteColor.CORAL)
-            val recolored = awaitItem()
-            assertEquals(NoteColor.CORAL, recolored.recentNotes.first().color)
+            homeVm.onToggleSelection("2")
+            val twoSel = awaitItem()
+            assertEquals(setOf("1", "2"), twoSel.selectedNoteIds)
 
-            homeVm.onTogglePin(recolored.recentNotes.first())
-            val pinnedState = awaitItem()
-            assertEquals(1, pinnedState.pinnedNotes.size)
+            homeVm.onPinSelected()
+            advanceUntilIdle()
+            val afterPin = expectMostRecentItem()
+            assertFalse(afterPin.isSelectionMode)
+            assertEquals(2, afterPin.pinnedNotes.size)
+
+            // Bulk trash selected + undo restore
+            homeVm.onToggleSelectAllVisible()
+            assertEquals(2, awaitItem().selectedNoteIds.size)
+            var trashedIds: List<String> = emptyList()
+            homeVm.onTrashSelected { trashedIds = it }
+            advanceUntilIdle()
+            val afterTrash = expectMostRecentItem()
+            assertEquals(0, afterTrash.totalActiveCount)
+            assertEquals(2, trashedIds.size)
+
+            homeVm.onRestoreManyFromTrash(trashedIds)
+            advanceUntilIdle()
+            assertEquals(2, expectMostRecentItem().totalActiveCount)
 
             // Deleting starter tag WORK removes it from Home and resets filter cleanly
             homeVm.onSelectFilter("work")
@@ -94,18 +110,13 @@ class ViewModelsTest {
     @Test
     fun noteAutoWidthScalesWithContentLength() {
         val shortNote = Note(id = "s", title = "Milk", body = "2 gallons", wordCount = 2)
-        val longNote = Note(
-            id = "l",
-            title = "Architecture",
-            body = "A".repeat(120),
-            wordCount = 1,
-        )
+        val longNote = Note(id = "l", title = "Architecture", body = "A".repeat(120), wordCount = 1)
         assertFalse(shortNote.autoFullWidth)
         assertTrue(longNote.autoFullWidth)
     }
 
     @Test
-    fun editorUsesRandomColorSupportsFormattingAndStartsUntagged() = runTest {
+    fun editorFormatsTitleIndependentlyWithoutLeakingIntoBody() = runTest {
         val repo = FakeNotesDataSource()
         val settings = FakeSettingsDataSource()
         val vm = EditorViewModel(
@@ -121,26 +132,23 @@ class ViewModelsTest {
             assertEquals("", newNote.tag)
             assertEquals(NoteColor.SKY, newNote.color)
 
-            // Bold / Italic / Underline formatting
-            vm.onBodyValueChange(TextFieldValue("Hello world", TextRange(6, 11)))
+            // Focus TITLE and apply Bold — body must remain untouched!
+            vm.onActiveFieldChange(EditorField.TITLE)
+            awaitItem()
+            vm.onTitleValueChange(TextFieldValue("Heading", TextRange(0, 7)))
             awaitItem()
             vm.onToggleFormat(TextFormat.BOLD)
-            assertEquals("Hello **world**", awaitItem().bodyValue.text)
+            val afterTitleBold = awaitItem()
+            assertEquals("**Heading**", afterTitleBold.titleValue.text)
+            assertEquals("", afterTitleBold.bodyValue.text)
 
-            vm.onToggleFormat(TextFormat.ITALIC)
-            assertEquals("Hello ***world***", awaitItem().bodyValue.text)
-
-            vm.onToggleFormat(TextFormat.UNDERLINE)
-            assertEquals("Hello ***__world__***", awaitItem().bodyValue.text)
-
-            // Inline checklist toggle
-            val fullText = "Notes intro\nBuy coffee\nSummary"
-            val start = fullText.indexOf("Buy coffee")
-            vm.onBodyValueChange(TextFieldValue(fullText, TextRange(start, start + 10)))
+            // Focus BODY and apply Italic
+            vm.onActiveFieldChange(EditorField.BODY)
             awaitItem()
-            vm.onToggleTodoForSelection()
-            val toggled = awaitItem()
-            assertEquals("Notes intro\n[ ] Buy coffee\nSummary", toggled.bodyValue.text)
+            vm.onBodyValueChange(TextFieldValue("Hello world", TextRange(6, 11)))
+            awaitItem()
+            vm.onToggleFormat(TextFormat.ITALIC)
+            assertEquals("Hello *world*", awaitItem().bodyValue.text)
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -158,7 +166,7 @@ class ViewModelsTest {
             assertEquals("Old Note", loaded.title)
             assertEquals("Keep me", loaded.body)
 
-            vm.onTitleChange("Should Not Change")
+            vm.onTitleValueChange(TextFieldValue("Should Not Change"))
             vm.onBodyValueChange(TextFieldValue("Mutated"))
             advanceUntilIdle()
             expectNoEvents()

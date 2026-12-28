@@ -77,31 +77,38 @@ fun BlockNoteNavHost(container: AppContainer) {
                 onResetFilters = vm::onResetFilters,
                 onToggleLayout = vm::onToggleLayoutMode,
                 onSortOrderChange = vm::onSortOrderChange,
-                onTogglePin = vm::onTogglePin,
-                onChangeColor = vm::onChangeColor,
-                onArchiveNote = { note ->
-                    vm.onArchiveNote(note)
-                    scope.launch {
-                        val res = homeSnackbar.showSnackbar(
-                            message = "Moved to Archive",
-                            actionLabel = "Undo",
-                            duration = SnackbarDuration.Short,
-                        )
-                        if (res == SnackbarResult.ActionPerformed) {
-                            vm.onUnarchiveNote(note.id)
+                onStartSelection = vm::onStartSelection,
+                onToggleSelection = vm::onToggleSelection,
+                onToggleSelectAllVisible = vm::onToggleSelectAllVisible,
+                onClearSelection = vm::onClearSelection,
+                onPinSelected = vm::onPinSelected,
+                onArchiveSelected = {
+                    vm.onArchiveSelected { ids ->
+                        scope.launch {
+                            val label = if (ids.size == 1) "Moved to Archive" else "Archived ${ids.size} notes"
+                            val res = homeSnackbar.showSnackbar(
+                                message = label,
+                                actionLabel = "Undo",
+                                duration = SnackbarDuration.Short,
+                            )
+                            if (res == SnackbarResult.ActionPerformed) {
+                                vm.onUnarchiveMany(ids)
+                            }
                         }
                     }
                 },
-                onTrashNote = { note ->
-                    vm.onTrashNote(note)
-                    scope.launch {
-                        val res = homeSnackbar.showSnackbar(
-                            message = "Moved to Trash",
-                            actionLabel = "Undo",
-                            duration = SnackbarDuration.Short,
-                        )
-                        if (res == SnackbarResult.ActionPerformed) {
-                            vm.onRestoreFromTrash(note.id)
+                onTrashSelected = {
+                    vm.onTrashSelected { ids ->
+                        scope.launch {
+                            val label = if (ids.size == 1) "Moved to Trash" else "Moved ${ids.size} notes to Trash"
+                            val res = homeSnackbar.showSnackbar(
+                                message = label,
+                                actionLabel = "Undo",
+                                duration = SnackbarDuration.Short,
+                            )
+                            if (res == SnackbarResult.ActionPerformed) {
+                                vm.onRestoreManyFromTrash(ids)
+                            }
                         }
                     }
                 },
@@ -131,7 +138,8 @@ fun BlockNoteNavHost(container: AppContainer) {
             NoteEditorScreen(
                 uiState = uiState,
                 onBack = { navController.popBackStack() },
-                onTitleChange = vm::onTitleChange,
+                onActiveFieldChange = vm::onActiveFieldChange,
+                onTitleValueChange = vm::onTitleValueChange,
                 onBodyValueChange = vm::onBodyValueChange,
                 onColorChange = vm::onColorChange,
                 onTagToggle = vm::onTagToggle,
@@ -266,8 +274,10 @@ fun BlockNoteNavHost(container: AppContainer) {
                 factory = SettingsViewModel.Factory(container.notes, container.settings),
             )
             val uiState by vm.uiState.collectAsStateWithLifecycle()
+            val updateState by container.updateState.collectAsStateWithLifecycle()
             SettingsScreen(
                 uiState = uiState,
+                updateState = updateState,
                 onBack = { navController.popBackStack() },
                 onThemeModeChange = vm::onThemeModeChange,
                 onDefaultLayoutChange = vm::onDefaultLayoutChange,
@@ -278,6 +288,11 @@ fun BlockNoteNavHost(container: AppContainer) {
                 onBuildBackupJson = vm::buildBackupJson,
                 onImportBackupJson = vm::onImportBackupJson,
                 onResetWelcomeNote = vm::onResetWelcomeNote,
+                onCheckForUpdates = {
+                    container.checkForUpdates(manual = true) { message ->
+                        vm.onNotify(message)
+                    }
+                },
                 onNotify = vm::onNotify,
                 onClearMessage = vm::onClearMessage,
             )

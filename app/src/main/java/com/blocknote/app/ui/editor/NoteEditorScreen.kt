@@ -48,6 +48,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,9 +56,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -86,16 +91,17 @@ import com.blocknote.app.ui.theme.SourceCodePro
 import com.blocknote.app.util.NoteBodyParser
 import com.blocknote.app.util.TextFormat
 import com.blocknote.app.util.TimeFormatter
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /**
- * Renders both inline task prefixes (`[ ] ` / `[x] `) and inline formatting (`**bold**`, `*italic*`,
- * `__underline__`) while stripping formatting markers completely via an exact [OffsetMapping] so
- * cursor placement, selection handles, and checkbox overlays stay crisp and accurate.
+ * Renders inline formatting (`**bold**`, `*italic*`, `__underline__`) and optional inline task
+ * prefixes (`[ ] ` / `[x] `) while stripping formatting markers cleanly with exact [OffsetMapping].
  */
 private class RichTaskVisualTransformation(
     private val contentColor: Color,
     private val monoFamily: FontFamily,
+    private val includeTasks: Boolean = true,
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val raw = text.text
@@ -127,21 +133,23 @@ private class RichTaskVisualTransformation(
 
         val isTaskPrefix = BooleanArray(len)
         val isCheckedTaskChar = BooleanArray(len)
-        val lines = raw.split('\n')
-        var lineOffset = 0
-        for (line in lines) {
-            val pLen = NoteBodyParser.taskPrefixLength(line)
-            if (pLen > 0) {
-                for (k in lineOffset until (lineOffset + pLen).coerceAtMost(len)) {
-                    isTaskPrefix[k] = true
-                }
-                if (NoteBodyParser.isCheckedLine(line)) {
-                    for (k in (lineOffset + pLen) until (lineOffset + line.length).coerceAtMost(len)) {
-                        isCheckedTaskChar[k] = true
+        if (includeTasks) {
+            val lines = raw.split('\n')
+            var lineOffset = 0
+            for (line in lines) {
+                val pLen = NoteBodyParser.taskPrefixLength(line)
+                if (pLen > 0) {
+                    for (k in lineOffset until (lineOffset + pLen).coerceAtMost(len)) {
+                        isTaskPrefix[k] = true
+                    }
+                    if (NoteBodyParser.isCheckedLine(line)) {
+                        for (k in (lineOffset + pLen) until (lineOffset + line.length).coerceAtMost(len)) {
+                            isCheckedTaskChar[k] = true
+                        }
                     }
                 }
+                lineOffset += line.length + 1
             }
-            lineOffset += line.length + 1
         }
 
         val origToTrans = IntArray(len + 1)
@@ -216,7 +224,8 @@ private class RichTaskVisualTransformation(
 fun NoteEditorScreen(
     uiState: EditorUiState,
     onBack: () -> Unit,
-    onTitleChange: (String) -> Unit,
+    onActiveFieldChange: (EditorField) -> Unit,
+    onTitleValueChange: (TextFieldValue) -> Unit,
     onBodyValueChange: (TextFieldValue) -> Unit,
     onColorChange: (NoteColor) -> Unit,
     onTagToggle: (String) -> Unit,
@@ -242,8 +251,11 @@ fun NoteEditorScreen(
     var isExiting by remember { mutableStateOf(false) }
     var bodyTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
 
-    val richTransformation = remember(contentColor) {
-        RichTaskVisualTransformation(contentColor = contentColor, monoFamily = SourceCodePro)
+    val titleTransformation = remember(contentColor) {
+        RichTaskVisualTransformation(contentColor = contentColor, monoFamily = SourceCodePro, includeTasks = false)
+    }
+    val bodyTransformation = remember(contentColor) {
+        RichTaskVisualTransformation(contentColor = contentColor, monoFamily = SourceCodePro, includeTasks = true)
     }
     val taskSpans = remember(uiState.bodyValue.text) {
         NoteBodyParser.findTaskLineSpans(uiState.bodyValue.text)
@@ -361,7 +373,6 @@ fun NoteEditorScreen(
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    // Color swatches + B / I / U / Checklist toolbar
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -449,7 +460,6 @@ fun NoteEditorScreen(
                         }
                     }
 
-                    // Footer metadata
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -499,13 +509,13 @@ fun NoteEditorScreen(
                 }
             }
 
-            // Optional tag selector strip (tap active tag again to clear it!)
+            // Optional tag selector strip with generous bottom/end padding so shadow & bounce never clip
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(bottom = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(start = 2.dp, end = 6.dp, top = 2.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 uiState.availableTags.forEach { tag ->
@@ -540,9 +550,9 @@ fun NoteEditorScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    // Title input
+                    // Title input (supports inline Bold / Italic / Underline without raw symbols!)
                     Box(modifier = Modifier.fillMaxWidth()) {
-                        if (uiState.title.isEmpty()) {
+                        if (uiState.titleValue.text.isEmpty()) {
                             Text(
                                 text = "Note title...",
                                 style = MaterialTheme.typography.headlineLarge,
@@ -550,12 +560,17 @@ fun NoteEditorScreen(
                             )
                         }
                         BasicTextField(
-                            value = uiState.title,
-                            onValueChange = onTitleChange,
+                            value = uiState.titleValue,
+                            onValueChange = onTitleValueChange,
                             readOnly = uiState.isTrashed,
+                            visualTransformation = titleTransformation,
                             textStyle = MaterialTheme.typography.headlineLarge.copy(color = contentColor),
                             cursorBrush = SolidColor(contentColor),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { focusState ->
+                                    if (focusState.isFocused) onActiveFieldChange(EditorField.TITLE)
+                                },
                         )
                     }
 
@@ -579,22 +594,24 @@ fun NoteEditorScreen(
                             value = uiState.bodyValue,
                             onValueChange = onBodyValueChange,
                             readOnly = uiState.isTrashed,
-                            visualTransformation = richTransformation,
+                            visualTransformation = bodyTransformation,
                             onTextLayout = { bodyTextLayout = it },
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = contentColor),
                             cursorBrush = SolidColor(contentColor),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 320.dp),
+                                .heightIn(min = 320.dp)
+                                .onFocusChanged { focusState ->
+                                    if (focusState.isFocused) onActiveFieldChange(EditorField.BODY)
+                                },
                         )
 
-                        // Interactive Neo-Brutalist checkboxes aligned beside every inline task line
                         val layoutResult = bodyTextLayout
                         if (layoutResult != null) {
                             val iconBoxPx = with(density) { 22.dp.toPx() }
                             val transLen = layoutResult.layoutInput.text.length
                             val mapping = remember(uiState.bodyValue.text, contentColor) {
-                                richTransformation.filter(AnnotatedString(uiState.bodyValue.text)).offsetMapping
+                                bodyTransformation.filter(AnnotatedString(uiState.bodyValue.text)).offsetMapping
                             }
                             taskSpans.forEach { span ->
                                 val transOffset = mapping.originalToTransformed(span.startOffset)
@@ -660,6 +677,15 @@ fun NoteEditorScreen(
     }
 
     if (showNewTagDialog) {
+        val focusRequester = remember { FocusRequester() }
+        val keyboardController = LocalSoftwareKeyboardController.current
+
+        LaunchedEffect(Unit) {
+            delay(100)
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        }
+
         Dialog(onDismissRequest = { showNewTagDialog = false }) {
             BrutalSurface(
                 modifier = Modifier.fillMaxWidth(),
@@ -695,7 +721,9 @@ fun NoteEditorScreen(
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.onSurface),
                             cursorBrush = SolidColor(palette.onSurface),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester),
                         )
                     }
                     Row(

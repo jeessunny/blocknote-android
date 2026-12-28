@@ -23,11 +23,17 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
 
+enum class EditorField {
+    TITLE,
+    BODY,
+}
+
 data class EditorUiState(
     val noteId: String = "",
     val isNewNote: Boolean = true,
-    val title: String = "",
+    val titleValue: TextFieldValue = TextFieldValue(""),
     val bodyValue: TextFieldValue = TextFieldValue(""),
+    val activeField: EditorField = EditorField.BODY,
     val tag: String = "",
     val color: NoteColor = NoteColor.BUTTER,
     val isPinned: Boolean = false,
@@ -41,10 +47,11 @@ data class EditorUiState(
     val isDirty: Boolean = false,
     val saveStatusText: String = "New note",
 ) {
+    val title: String get() = titleValue.text
     val body: String get() = bodyValue.text
 
     val wordCount: Int
-        get() = WordCounter.countWords(title, bodyValue.text)
+        get() = WordCounter.countWords(titleValue.text, bodyValue.text)
 
     private val taskCounts: Pair<Int, Int>
         get() = NoteBodyParser.countTasks(bodyValue.text)
@@ -54,7 +61,7 @@ data class EditorUiState(
     val hasTasks: Boolean get() = totalTaskCount > 0
 
     val hasContent: Boolean
-        get() = title.isNotBlank() || bodyValue.text.isNotBlank()
+        get() = titleValue.text.isNotBlank() || bodyValue.text.isNotBlank()
 }
 
 class EditorViewModel(
@@ -117,7 +124,10 @@ class EditorViewModel(
                     localState.value = EditorUiState(
                         noteId = existing.id,
                         isNewNote = false,
-                        title = existing.title,
+                        titleValue = TextFieldValue(
+                            text = existing.title,
+                            selection = TextRange(existing.title.length),
+                        ),
                         bodyValue = TextFieldValue(
                             text = mergedBody,
                             selection = TextRange(mergedBody.length),
@@ -157,10 +167,21 @@ class EditorViewModel(
         }
     }
 
-    fun onTitleChange(value: String) {
+    fun onActiveFieldChange(field: EditorField) {
+        localState.update { it.copy(activeField = field) }
+    }
+
+    fun onTitleValueChange(value: TextFieldValue) {
         if (localState.value.isTrashed) return
-        localState.update { it.copy(title = value, isDirty = true, saveStatusText = "Unsaved") }
-        scheduleAutosave()
+        val textChanged = value.text != localState.value.titleValue.text
+        localState.update {
+            if (textChanged) {
+                it.copy(titleValue = value, isDirty = true, saveStatusText = "Unsaved")
+            } else {
+                it.copy(titleValue = value)
+            }
+        }
+        if (textChanged) scheduleAutosave()
     }
 
     fun onBodyValueChange(value: TextFieldValue) {
@@ -210,32 +231,47 @@ class EditorViewModel(
     }
 
     /**
-     * Toggles inline **bold**, *italic*, or __underline__ on the current selection.
+     * Toggles inline **bold**, *italic*, or __underline__ on whichever field is currently focused
+     * (Heading/Title or Body) — never leaks formatting markers into the wrong field!
      */
     fun onToggleFormat(format: TextFormat) {
         if (localState.value.isTrashed) return
         localState.update { current ->
-            val result = NoteBodyParser.toggleFormatForSelection(
-                text = current.bodyValue.text,
-                selectionStart = current.bodyValue.selection.start,
-                selectionEnd = current.bodyValue.selection.end,
-                format = format,
-            )
-            current.copy(
-                bodyValue = current.bodyValue.copy(
-                    text = result.text,
-                    selection = TextRange(result.selectionStart, result.selectionEnd),
-                ),
-                isDirty = true,
-                saveStatusText = "Unsaved",
-            )
+            if (current.activeField == EditorField.TITLE) {
+                val result = NoteBodyParser.toggleFormatForSelection(
+                    text = current.titleValue.text,
+                    selectionStart = current.titleValue.selection.start,
+                    selectionEnd = current.titleValue.selection.end,
+                    format = format,
+                )
+                current.copy(
+                    titleValue = current.titleValue.copy(
+                        text = result.text,
+                        selection = TextRange(result.selectionStart, result.selectionEnd),
+                    ),
+                    isDirty = true,
+                    saveStatusText = "Unsaved",
+                )
+            } else {
+                val result = NoteBodyParser.toggleFormatForSelection(
+                    text = current.bodyValue.text,
+                    selectionStart = current.bodyValue.selection.start,
+                    selectionEnd = current.bodyValue.selection.end,
+                    format = format,
+                )
+                current.copy(
+                    bodyValue = current.bodyValue.copy(
+                        text = result.text,
+                        selection = TextRange(result.selectionStart, result.selectionEnd),
+                    ),
+                    isDirty = true,
+                    saveStatusText = "Unsaved",
+                )
+            }
         }
         scheduleAutosave()
     }
 
-    /**
-     * Converts ONLY the currently selected line(s) (or cursor line) between normal text and to-do items.
-     */
     fun onToggleTodoForSelection() {
         if (localState.value.isTrashed) return
         localState.update { current ->
@@ -340,7 +376,7 @@ class EditorViewModel(
     private suspend fun persistNote(state: EditorUiState) {
         val now = System.currentTimeMillis()
         val hasInlineTasks = NoteBodyParser.countTasks(state.bodyValue.text).second > 0
-        val resolvedTitle = state.title.trim().ifEmpty {
+        val resolvedTitle = state.titleValue.text.trim().ifEmpty {
             if (hasInlineTasks && state.bodyValue.text.lines().all { it.isBlank() || NoteBodyParser.isTaskLine(it) }) {
                 "Untitled List"
             } else "Untitled Note"

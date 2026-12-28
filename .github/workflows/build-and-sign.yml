@@ -1,15 +1,19 @@
-name: Build, Test & Sign Android APK
+name: Build, Test, Sign & Release Android APK
 
 on:
   push:
     branches: [ "main" ]
+    tags: [ "v*" ]
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
-    name: Test & Build Signed Release APK
+    name: Test, Build & Release Signed APK
     runs-on: ubuntu-latest
 
     steps:
@@ -25,6 +29,13 @@ jobs:
 
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
+
+      - name: Extract app version
+        id: version
+        run: |
+          VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+          echo "name=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VER" >> "$GITHUB_OUTPUT"
 
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest --stacktrace
@@ -55,23 +66,34 @@ jobs:
         if: github.event_name == 'pull_request'
         run: ./gradlew assembleDebug --stacktrace
 
-      - name: Verify APK signature
+      - name: Verify APK signature and stage named APK
         if: github.event_name != 'pull_request'
         run: |
           APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
           "$APKSIGNER" verify --print-certs "$APK"
+          cp "$APK" "BLOCKNOTE-${{ steps.version.outputs.tag }}-signed.apk"
 
       - name: Clean up decoded keystore
         if: always()
         run: rm -rf signing
+
+      - name: Publish GitHub Release with Signed APK
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: BLOCKNOTE ${{ steps.version.outputs.tag }}
+          files: BLOCKNOTE-${{ steps.version.outputs.tag }}-signed.apk
+          generate_release_notes: true
+          make_latest: true
 
       - name: Upload signed release APK artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: blocknote-release-signed-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: BLOCKNOTE-${{ steps.version.outputs.tag }}-signed.apk
           retention-days: 30
 
       - name: Upload unit test report

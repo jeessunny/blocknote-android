@@ -36,6 +36,7 @@ fun NoteCard(
     wideLayout: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    isSelected: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     footerExtra: (@Composable () -> Unit)? = null,
     showArrowOnWide: Boolean = true,
@@ -52,6 +53,9 @@ fun NoteCard(
     }
     val badgeText = if (palette.isDark && note.color == NoteColor.WHITE) palette.onSurface else palette.onNoteButter
 
+    val formattedTitle = remember(note.title) {
+        NoteBodyParser.buildFormattedPreview(note.title)
+    }
     val mergedBody = remember(note.body, note.checklist) {
         NoteBodyParser.mergeLegacyChecklist(note.body, note.checklist)
     }
@@ -67,6 +71,9 @@ fun NoteCard(
     BrutalSurface(
         modifier = modifier.fillMaxWidth(),
         backgroundColor = cardBg,
+        borderColor = if (isSelected) palette.primaryContainer else palette.outline,
+        shadowColor = if (isSelected) palette.primaryContainer else palette.shadow,
+        borderWidth = if (isSelected) 3.dp else 2.dp,
         cornerRadius = 8.dp,
         shadowOffset = 4.dp,
         onClick = onClick,
@@ -88,7 +95,7 @@ fun NoteCard(
                         verticalAlignment = Alignment.Top,
                     ) {
                         Text(
-                            text = note.title,
+                            text = formattedTitle,
                             style = MaterialTheme.typography.titleMedium,
                             color = contentColor,
                             maxLines = 2,
@@ -97,11 +104,18 @@ fun NoteCard(
                                 .weight(1f)
                                 .padding(end = 8.dp),
                         )
-                        if (note.isPinned || note.hasTag) {
+                        if (isSelected || note.isPinned || note.hasTag) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
+                                if (isSelected) {
+                                    BrutalBadge(
+                                        text = "✓",
+                                        backgroundColor = palette.primaryContainer,
+                                        contentColor = palette.onPrimaryContainer,
+                                    )
+                                }
                                 if (note.isPinned) {
                                     Icon(
                                         imageVector = Icons.Filled.PushPin,
@@ -121,7 +135,7 @@ fun NoteCard(
                         }
                     }
                 } else {
-                    if (note.hasTag || note.isPinned) {
+                    if (isSelected || note.hasTag || note.isPinned) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -136,18 +150,30 @@ fun NoteCard(
                             } else {
                                 Row {}
                             }
-                            if (note.isPinned) {
-                                Icon(
-                                    imageVector = Icons.Filled.PushPin,
-                                    contentDescription = "Pinned",
-                                    tint = contentColor,
-                                    modifier = Modifier.size(17.dp),
-                                )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (note.isPinned) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PushPin,
+                                        contentDescription = "Pinned",
+                                        tint = contentColor,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                                if (isSelected) {
+                                    BrutalBadge(
+                                        text = "✓",
+                                        backgroundColor = palette.primaryContainer,
+                                        contentColor = palette.onPrimaryContainer,
+                                    )
+                                }
                             }
                         }
                     }
                     Text(
-                        text = note.title,
+                        text = formattedTitle,
                         style = MaterialTheme.typography.titleMedium,
                         color = contentColor,
                         maxLines = 2,

@@ -1,6 +1,8 @@
-BLOCKNOTE v0.1.6
+BLOCKNOTE v0.1.7
 
-What's New and Fixed:
-• Fixed Grid layout drag-to-arrange by rendering the dragged card as a floating overlay above the list so it never disappears, clips, or glitches while moving between rows and columns.
-• Restored instant press-and-hold multi-select: holding any note card immediately brings down the top action bar (Select All, Pin, Archive, Trash). Lifting without dragging keeps multi-select active; dragging past the threshold smoothly switches into floating rearrange mode.
-• Added automatic smooth scrolling when dragging a note near the top or bottom edge of the screen in both List and Grid layouts so you can easily move notes all the way to the top or bottom.
+What's New and Optimized:
+• Instant drag-to-rearrange: lowered the movement threshold after press-and-hold from 24dp to 8dp and tuned swap timing (95ms) with gap-tolerant hit detection so rearranging responds right away in both List and Grid layouts.
+• Smoother floating card & swipe performance: moved floating drag offset calculations into the placement phase and used derivedStateOf in swipe cards to eliminate per-pixel recompositions.
+• Sharper multi-select bar: faster slide animation plus tactile haptic feedback on selection taps and Select All, Pin, Archive, and Trash actions.
+• Automatic bounds cleanup when switching between List/Grid views or removing notes so ghost positions never linger.
+• Cleaned up the Home screen by removing the "HOLD TO ARRANGE" header label (now simply "CUSTOM") and added all current app features — including "Hold and drag to rearrange" — to the Welcome Guide note.

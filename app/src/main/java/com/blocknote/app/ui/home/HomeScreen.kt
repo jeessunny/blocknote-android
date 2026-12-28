@@ -67,6 +67,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -206,13 +207,48 @@ fun HomeScreen(
     var totalDragDistance by remember { mutableFloatStateOf(0f) }
     var lastSwapTimeMs by remember { mutableLongStateOf(0L) }
 
-    // Generous drag slop (24dp) so a normal thumb press-and-hold stays cleanly in multi-select
-    val rearrangeSlopPx = with(density) { 24.dp.toPx() }
+    // Crisp 8dp threshold so moving a held note triggers rearrange instantly while ignoring tiny tremors
+    val rearrangeSlopPx = with(density) { 8.dp.toPx() }
     val autoScrollEdgePx = with(density) { 104.dp.toPx() }
-    val maxAutoScrollStepPx = with(density) { 18.dp.toPx() }
+    val maxAutoScrollStepPx = with(density) { 20.dp.toPx() }
+    val swapGapTolerancePx = with(density) { 12.dp.toPx() }
+    val swapCooldownMs = 95L
 
     var livePinnedNotes by remember { mutableStateOf(uiState.pinnedNotes) }
     var liveRecentNotes by remember { mutableStateOf(uiState.recentNotes) }
+
+    // Clear stale bounds when toggling between List and Grid layouts
+    LaunchedEffect(uiState.isListMode) {
+        itemBounds.clear()
+    }
+
+    fun trySwapDraggedNote(dragging: Note, section: String, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastSwapTimeMs < swapCooldownMs) return
+
+        val list = (if (section == "pinned") livePinnedNotes else liveRecentNotes).toMutableList()
+        val currentIdx = list.indexOfFirst { it.id == dragging.id }
+        if (currentIdx == -1) return
+
+        // Exact hit first, then small gap-tolerant vertical hit so dragging across 18dp gaps stays fluid
+        val targetIdx = list.indexOfFirst { candidate ->
+            if (candidate.id == dragging.id) return@indexOfFirst false
+            val b = itemBounds[candidate.id] ?: return@indexOfFirst false
+            pointerRootX in b.left..b.right && pointerRootY in b.top..b.bottom
+        }.takeIf { it != -1 } ?: list.indexOfFirst { candidate ->
+            if (candidate.id == dragging.id) return@indexOfFirst false
+            val b = itemBounds[candidate.id] ?: return@indexOfFirst false
+            pointerRootX in (b.left - swapGapTolerancePx)..(b.right + swapGapTolerancePx) &&
+                pointerRootY in (b.top - swapGapTolerancePx)..(b.bottom + swapGapTolerancePx)
+        }
+
+        if (targetIdx != -1 && targetIdx != currentIdx) {
+            list.add(targetIdx, list.removeAt(currentIdx))
+            if (section == "pinned") livePinnedNotes = list else liveRecentNotes = list
+            lastSwapTimeMs = now
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
 
     // Auto-scroll smoothly upward or downward when dragging a note near the top/bottom edge
     LaunchedEffect(isRearranging, activeSection) {
@@ -223,37 +259,21 @@ fun HomeScreen(
             if (bottom > top) {
                 val delta = when {
                     pointerRootY < top + autoScrollEdgePx && listState.canScrollBackward -> {
-                        val ratio = ((top + autoScrollEdgePx - pointerRootY) / autoScrollEdgePx).coerceIn(0.15f, 1.4f)
+                        val ratio = ((top + autoScrollEdgePx - pointerRootY) / autoScrollEdgePx).coerceIn(0.18f, 1.5f)
                         -maxAutoScrollStepPx * ratio
                     }
                     pointerRootY > bottom - autoScrollEdgePx && listState.canScrollForward -> {
-                        val ratio = ((pointerRootY - (bottom - autoScrollEdgePx)) / autoScrollEdgePx).coerceIn(0.15f, 1.4f)
+                        val ratio = ((pointerRootY - (bottom - autoScrollEdgePx)) / autoScrollEdgePx).coerceIn(0.18f, 1.5f)
                         maxAutoScrollStepPx * ratio
                     }
                     else -> 0f
                 }
                 if (delta != 0f) {
                     listState.scrollBy(delta)
-                    // Keep reordering seamlessly as new cards scroll under the finger
                     val dragging = activeNote
                     val section = activeSection
-                    val now = System.currentTimeMillis()
-                    if (dragging != null && section != null && now - lastSwapTimeMs >= 130L) {
-                        val list = (if (section == "pinned") livePinnedNotes else liveRecentNotes).toMutableList()
-                        val currentIdx = list.indexOfFirst { it.id == dragging.id }
-                        val targetIdx = if (currentIdx != -1) {
-                            list.indexOfFirst { candidate ->
-                                if (candidate.id == dragging.id) return@indexOfFirst false
-                                val b = itemBounds[candidate.id] ?: return@indexOfFirst false
-                                pointerRootX in b.left..b.right && pointerRootY in b.top..b.bottom
-                            }
-                        } else -1
-                        if (targetIdx != -1 && targetIdx != currentIdx) {
-                            list.add(targetIdx, list.removeAt(currentIdx))
-                            if (section == "pinned") livePinnedNotes = list else liveRecentNotes = list
-                            lastSwapTimeMs = now
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        }
+                    if (dragging != null && section != null) {
+                        trySwapDraggedNote(dragging, section)
                     }
                 }
             }
@@ -271,6 +291,11 @@ fun HomeScreen(
 
     LaunchedEffect(uiState.pinnedNotes, uiState.recentNotes, activeSection, isRearranging) {
         val currentActiveIds = (uiState.pinnedNotes + uiState.recentNotes).map { it.id }.toSet()
+        // Prune bounds for removed/archived/trashed notes
+        val staleBoundKeys = itemBounds.keys.filterNot { it in currentActiveIds }
+        if (staleBoundKeys.isNotEmpty()) {
+            staleBoundKeys.forEach { itemBounds.remove(it) }
+        }
         if (pendingDismissIds.isNotEmpty()) {
             val stillActive = pendingDismissIds.intersect(currentActiveIds)
             if (stillActive.size != pendingDismissIds.size) {
@@ -303,6 +328,7 @@ fun HomeScreen(
 
     val handleCardTap: (Note) -> Unit = { note ->
         if (uiState.isSelectionMode) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             onToggleSelection(note.id)
         } else {
             onOpenNote(note.id)
@@ -723,7 +749,7 @@ fun HomeScreen(
                             trailingLabel = when (uiState.sortOrder) {
                                 SortOrder.UPDATED -> "RECENT"
                                 SortOrder.CREATED -> "NEWEST"
-                                SortOrder.CUSTOM -> "HOLD TO ARRANGE"
+                                SortOrder.CUSTOM -> "CUSTOM"
                             },
                         )
                     }
@@ -842,18 +868,22 @@ fun HomeScreen(
             }
         }
 
-        // Floating dragged card overlay (rendered ABOVE LazyColumn so it NEVER disappears or clips!)
+        // Floating dragged card overlay (rendered ABOVE LazyColumn; coordinate reads stay inside
+        // offset lambda so dragging runs purely in the placement phase with zero recompositions)
         val floatingNote = activeNote
         if (isRearranging && floatingNote != null && overlayWidthPx > 0f && overlayHeightPx > 0f) {
-            val offsetX = (pointerRootX - grabAnchorX - rootOriginX).roundToInt()
-            val offsetY = (pointerRootY - grabAnchorY - rootOriginY).roundToInt()
             val widthDp = with(density) { overlayWidthPx.toDp() }
             val heightDp = with(density) { overlayHeightPx.toDp() }
 
             Box(
                 modifier = Modifier
                     .zIndex(30f)
-                    .offset { IntOffset(offsetX, offsetY) }
+                    .offset {
+                        IntOffset(
+                            x = (pointerRootX - grabAnchorX - rootOriginX).roundToInt(),
+                            y = (pointerRootY - grabAnchorY - rootOriginY).roundToInt(),
+                        )
+                    }
                     .width(widthDp)
                     .height(heightDp)
                     .graphicsLayer {
@@ -877,8 +907,8 @@ fun HomeScreen(
         // Contextual Multi-Select Action Bar (covers the Home header and its black divider line cleanly)
         AnimatedVisibility(
             visible = uiState.isSelectionMode && !isRearranging,
-            enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
+            enter = slideInVertically(animationSpec = tween(150), initialOffsetY = { -it }) + fadeIn(tween(130)),
+            exit = slideOutVertically(animationSpec = tween(110), targetOffsetY = { -it }) + fadeOut(tween(100)),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
@@ -924,7 +954,10 @@ fun HomeScreen(
                         BrutalIconButton(
                             icon = Icons.Outlined.SelectAll,
                             contentDescription = "Select all visible notes",
-                            onClick = onToggleSelectAllVisible,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleSelectAllVisible()
+                            },
                             containerColor = palette.surfaceElevated,
                             contentColor = palette.onSurface,
                             size = 40.dp,
@@ -934,7 +967,10 @@ fun HomeScreen(
                         BrutalIconButton(
                             icon = if (uiState.allSelectedArePinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
                             contentDescription = if (uiState.allSelectedArePinned) "Unpin selected" else "Pin selected",
-                            onClick = onPinSelected,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onPinSelected()
+                            },
                             containerColor = palette.surfaceElevated,
                             contentColor = palette.onSurface,
                             size = 40.dp,
@@ -944,7 +980,10 @@ fun HomeScreen(
                         BrutalIconButton(
                             icon = Icons.Outlined.Inventory2,
                             contentDescription = "Archive selected",
-                            onClick = onArchiveSelected,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onArchiveSelected()
+                            },
                             containerColor = palette.noteSky,
                             contentColor = palette.onNoteSky,
                             size = 40.dp,
@@ -954,7 +993,10 @@ fun HomeScreen(
                         BrutalIconButton(
                             icon = Icons.Outlined.DeleteOutline,
                             contentDescription = "Move selected to trash",
-                            onClick = onTrashSelected,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onTrashSelected()
+                            },
                             containerColor = palette.errorContainer,
                             contentColor = palette.onErrorContainer,
                             size = 40.dp,
@@ -1147,10 +1189,9 @@ private fun SwipeableNoteCard(
                 )
             },
     ) {
-        val currentOffset = offsetX.value
-        val showBg = abs(currentOffset) > 4f
+        val showBg by remember { derivedStateOf { abs(offsetX.value) > 4f } }
+        val isArchive by remember { derivedStateOf { offsetX.value > 0f } }
         if (showBg) {
-            val isArchive = currentOffset > 0f
             val bgColor = if (isArchive) palette.noteSky else palette.errorContainer
             val fgColor = if (isArchive) palette.onNoteSky else palette.onErrorContainer
             Box(
@@ -1239,7 +1280,6 @@ private fun SortOptionsDialog(
                 )
                 SortOrder.entries.forEach { order ->
                     val selected = order == currentOrder
-                    val subtitle = if (order == SortOrder.CUSTOM) "Hold & drag any note to arrange" else null
                     BrutalSurface(
                         modifier = Modifier.fillMaxWidth(),
                         backgroundColor = if (selected) palette.noteButter else palette.surfaceElevated,
@@ -1253,20 +1293,11 @@ private fun SortOptionsDialog(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = order.label,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = if (selected) palette.onNoteButter else palette.onSurface,
-                                )
-                                if (subtitle != null) {
-                                    Text(
-                                        text = subtitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (selected) palette.onNoteButter.copy(alpha = 0.78f) else palette.onSurfaceVariant,
-                                    )
-                                }
-                            }
+                            Text(
+                                text = order.label,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (selected) palette.onNoteButter else palette.onSurface,
+                            )
                             if (selected) {
                                 Icon(
                                     imageVector = Icons.Outlined.Check,

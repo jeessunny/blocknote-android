@@ -89,6 +89,27 @@ class NoteBodyParserTest {
     }
 
     @Test
+    fun boldOnBoldAndPartialOverlapNeverLeakMarkers() {
+        val boldText = "Hello **world**"
+        // 1. Cursor inside already-bold word -> unwraps cleanly
+        val unwrappedCursor = NoteBodyParser.toggleFormatForSelection(boldText, 10, 10, TextFormat.BOLD)
+        assertEquals("Hello world", unwrappedCursor.text)
+
+        // 2. Partial selection inside already-bold word -> unwraps cleanly (no **** or broken markers!)
+        val unwrappedPartial = NoteBodyParser.toggleFormatForSelection(boldText, 9, 12, TextFormat.BOLD)
+        assertEquals("Hello world", unwrappedPartial.text)
+
+        // 3. Selecting across plain + already-bold text -> merges into a single clean bold span
+        val merged = NoteBodyParser.toggleFormatForSelection(boldText, 0, boldText.length, TextFormat.BOLD)
+        assertEquals("**Hello world**", merged.text)
+        assertTrue(TextFormat.BOLD in NoteBodyParser.activeFormatsAt(merged.text, 4, 4))
+
+        // 4. Tapping bold again on the merged span -> completely plain text
+        val plainAgain = NoteBodyParser.toggleFormatForSelection(merged.text, merged.selectionStart, merged.selectionEnd, TextFormat.BOLD)
+        assertEquals("Hello world", plainAgain.text)
+    }
+
+    @Test
     fun mergesLegacyChecklistWithoutLosingText() {
         val merged = NoteBodyParser.mergeLegacyChecklist(
             "Notes header",

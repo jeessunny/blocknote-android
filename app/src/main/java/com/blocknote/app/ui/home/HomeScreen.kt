@@ -493,7 +493,7 @@ fun HomeScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -507,8 +507,8 @@ fun HomeScreen(
                             onClick = onClearSelection,
                             containerColor = palette.surfaceElevated,
                             contentColor = palette.onSurface,
-                            size = 36.dp,
-                            iconSize = 18.dp,
+                            size = 40.dp,
+                            iconSize = 20.dp,
                             shadowOffset = 2.dp,
                         )
                         BrutalBadge(
@@ -527,8 +527,8 @@ fun HomeScreen(
                             onClick = onToggleSelectAllVisible,
                             containerColor = palette.surfaceElevated,
                             contentColor = palette.onSurface,
-                            size = 36.dp,
-                            iconSize = 18.dp,
+                            size = 40.dp,
+                            iconSize = 20.dp,
                             shadowOffset = 2.dp,
                         )
                         BrutalIconButton(
@@ -537,8 +537,8 @@ fun HomeScreen(
                             onClick = onPinSelected,
                             containerColor = palette.surfaceElevated,
                             contentColor = palette.onSurface,
-                            size = 36.dp,
-                            iconSize = 18.dp,
+                            size = 40.dp,
+                            iconSize = 20.dp,
                             shadowOffset = 2.dp,
                         )
                         BrutalIconButton(
@@ -547,8 +547,8 @@ fun HomeScreen(
                             onClick = onArchiveSelected,
                             containerColor = palette.noteSky,
                             contentColor = palette.onNoteSky,
-                            size = 36.dp,
-                            iconSize = 18.dp,
+                            size = 40.dp,
+                            iconSize = 20.dp,
                             shadowOffset = 2.dp,
                         )
                         BrutalIconButton(
@@ -557,8 +557,8 @@ fun HomeScreen(
                             onClick = onTrashSelected,
                             containerColor = palette.errorContainer,
                             contentColor = palette.onErrorContainer,
-                            size = 36.dp,
-                            iconSize = 18.dp,
+                            size = 40.dp,
+                            iconSize = 20.dp,
                             shadowOffset = 2.dp,
                         )
                     }

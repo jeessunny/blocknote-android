@@ -120,13 +120,14 @@ class EditorViewModel(
             } else {
                 val existing = notesRepo.getNoteById(noteIdArg)
                 if (existing != null) {
+                    val plainTitle = NoteBodyParser.stripFormatMarkers(existing.title)
                     val mergedBody = NoteBodyParser.mergeLegacyChecklist(existing.body, existing.checklist)
                     localState.value = EditorUiState(
                         noteId = existing.id,
                         isNewNote = false,
                         titleValue = TextFieldValue(
-                            text = existing.title,
-                            selection = TextRange(existing.title.length),
+                            text = plainTitle,
+                            selection = TextRange(plainTitle.length),
                         ),
                         bodyValue = TextFieldValue(
                             text = mergedBody,
@@ -231,49 +232,32 @@ class EditorViewModel(
     }
 
     /**
-     * Toggles inline **bold**, *italic*, or __underline__ on whichever field is currently focused
-     * (Heading/Title or Body) — never leaks formatting markers into the wrong field!
+     * Toggles inline **bold**, *italic*, or __underline__ on the note body only.
+     * Formatting the Heading/Title is disabled so titles stay clean and uniform.
      */
     fun onToggleFormat(format: TextFormat) {
-        if (localState.value.isTrashed) return
+        if (localState.value.isTrashed || localState.value.activeField == EditorField.TITLE) return
         localState.update { current ->
-            if (current.activeField == EditorField.TITLE) {
-                val result = NoteBodyParser.toggleFormatForSelection(
-                    text = current.titleValue.text,
-                    selectionStart = current.titleValue.selection.start,
-                    selectionEnd = current.titleValue.selection.end,
-                    format = format,
-                )
-                current.copy(
-                    titleValue = current.titleValue.copy(
-                        text = result.text,
-                        selection = TextRange(result.selectionStart, result.selectionEnd),
-                    ),
-                    isDirty = true,
-                    saveStatusText = "Unsaved",
-                )
-            } else {
-                val result = NoteBodyParser.toggleFormatForSelection(
-                    text = current.bodyValue.text,
-                    selectionStart = current.bodyValue.selection.start,
-                    selectionEnd = current.bodyValue.selection.end,
-                    format = format,
-                )
-                current.copy(
-                    bodyValue = current.bodyValue.copy(
-                        text = result.text,
-                        selection = TextRange(result.selectionStart, result.selectionEnd),
-                    ),
-                    isDirty = true,
-                    saveStatusText = "Unsaved",
-                )
-            }
+            val result = NoteBodyParser.toggleFormatForSelection(
+                text = current.bodyValue.text,
+                selectionStart = current.bodyValue.selection.start,
+                selectionEnd = current.bodyValue.selection.end,
+                format = format,
+            )
+            current.copy(
+                bodyValue = current.bodyValue.copy(
+                    text = result.text,
+                    selection = TextRange(result.selectionStart, result.selectionEnd),
+                ),
+                isDirty = true,
+                saveStatusText = "Unsaved",
+            )
         }
         scheduleAutosave()
     }
 
     fun onToggleTodoForSelection() {
-        if (localState.value.isTrashed) return
+        if (localState.value.isTrashed || localState.value.activeField == EditorField.TITLE) return
         localState.update { current ->
             val result = NoteBodyParser.toggleTaskLinesForSelection(
                 text = current.bodyValue.text,

@@ -251,15 +251,22 @@ fun NoteEditorScreen(
     var isExiting by remember { mutableStateOf(false) }
     var bodyTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
 
-    val titleTransformation = remember(contentColor) {
-        RichTaskVisualTransformation(contentColor = contentColor, monoFamily = SourceCodePro, includeTasks = false)
-    }
     val bodyTransformation = remember(contentColor) {
         RichTaskVisualTransformation(contentColor = contentColor, monoFamily = SourceCodePro, includeTasks = true)
     }
     val taskSpans = remember(uiState.bodyValue.text) {
         NoteBodyParser.findTaskLineSpans(uiState.bodyValue.text)
     }
+    val activeFormats = remember(uiState.bodyValue, uiState.activeField) {
+        if (uiState.activeField == EditorField.BODY) {
+            NoteBodyParser.activeFormatsAt(
+                uiState.bodyValue.text,
+                uiState.bodyValue.selection.start,
+                uiState.bodyValue.selection.end,
+            )
+        } else emptySet()
+    }
+    val isBodyFocused = uiState.activeField == EditorField.BODY
 
     val navigateBackWithSave = {
         if (!isExiting) {
@@ -412,49 +419,79 @@ fun NoteEditorScreen(
 
                         if (!uiState.isTrashed) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val boldActive = TextFormat.BOLD in activeFormats
+                                val italicActive = TextFormat.ITALIC in activeFormats
+                                val underlineActive = TextFormat.UNDERLINE in activeFormats
+                                val dimBg = palette.surfaceSubtle
+                                val dimFg = palette.onSurfaceVariant.copy(alpha = 0.45f)
+
                                 BrutalIconButton(
                                     icon = Icons.Outlined.FormatBold,
                                     contentDescription = "Bold",
-                                    onClick = { onToggleFormat(TextFormat.BOLD) },
-                                    containerColor = palette.surfaceElevated,
-                                    contentColor = palette.onSurface,
+                                    onClick = { if (isBodyFocused) onToggleFormat(TextFormat.BOLD) },
+                                    containerColor = when {
+                                        !isBodyFocused -> dimBg
+                                        boldActive -> palette.noteButter
+                                        else -> palette.surfaceElevated
+                                    },
+                                    contentColor = when {
+                                        !isBodyFocused -> dimFg
+                                        boldActive -> palette.onNoteButter
+                                        else -> palette.onSurface
+                                    },
                                     size = 33.dp,
                                     iconSize = 18.dp,
                                     cornerRadius = 6.dp,
-                                    shadowOffset = 2.dp,
+                                    shadowOffset = if (isBodyFocused) 2.dp else 0.dp,
                                 )
                                 BrutalIconButton(
                                     icon = Icons.Outlined.FormatItalic,
                                     contentDescription = "Italic",
-                                    onClick = { onToggleFormat(TextFormat.ITALIC) },
-                                    containerColor = palette.surfaceElevated,
-                                    contentColor = palette.onSurface,
+                                    onClick = { if (isBodyFocused) onToggleFormat(TextFormat.ITALIC) },
+                                    containerColor = when {
+                                        !isBodyFocused -> dimBg
+                                        italicActive -> palette.noteButter
+                                        else -> palette.surfaceElevated
+                                    },
+                                    contentColor = when {
+                                        !isBodyFocused -> dimFg
+                                        italicActive -> palette.onNoteButter
+                                        else -> palette.onSurface
+                                    },
                                     size = 33.dp,
                                     iconSize = 18.dp,
                                     cornerRadius = 6.dp,
-                                    shadowOffset = 2.dp,
+                                    shadowOffset = if (isBodyFocused) 2.dp else 0.dp,
                                 )
                                 BrutalIconButton(
                                     icon = Icons.Outlined.FormatUnderlined,
                                     contentDescription = "Underline",
-                                    onClick = { onToggleFormat(TextFormat.UNDERLINE) },
-                                    containerColor = palette.surfaceElevated,
-                                    contentColor = palette.onSurface,
+                                    onClick = { if (isBodyFocused) onToggleFormat(TextFormat.UNDERLINE) },
+                                    containerColor = when {
+                                        !isBodyFocused -> dimBg
+                                        underlineActive -> palette.noteButter
+                                        else -> palette.surfaceElevated
+                                    },
+                                    contentColor = when {
+                                        !isBodyFocused -> dimFg
+                                        underlineActive -> palette.onNoteButter
+                                        else -> palette.onSurface
+                                    },
                                     size = 33.dp,
                                     iconSize = 18.dp,
                                     cornerRadius = 6.dp,
-                                    shadowOffset = 2.dp,
+                                    shadowOffset = if (isBodyFocused) 2.dp else 0.dp,
                                 )
                                 BrutalIconButton(
                                     icon = Icons.Outlined.Checklist,
                                     contentDescription = "Toggle to-do checkbox for selected lines",
-                                    onClick = onToggleTodoForSelection,
-                                    containerColor = palette.noteMint,
-                                    contentColor = palette.onNoteMint,
+                                    onClick = { if (isBodyFocused) onToggleTodoForSelection() },
+                                    containerColor = if (isBodyFocused) palette.noteMint else dimBg,
+                                    contentColor = if (isBodyFocused) palette.onNoteMint else dimFg,
                                     size = 33.dp,
                                     iconSize = 18.dp,
                                     cornerRadius = 6.dp,
-                                    shadowOffset = 2.dp,
+                                    shadowOffset = if (isBodyFocused) 2.dp else 0.dp,
                                 )
                             }
                         }
@@ -563,7 +600,6 @@ fun NoteEditorScreen(
                             value = uiState.titleValue,
                             onValueChange = onTitleValueChange,
                             readOnly = uiState.isTrashed,
-                            visualTransformation = titleTransformation,
                             textStyle = MaterialTheme.typography.headlineLarge.copy(color = contentColor),
                             cursorBrush = SolidColor(contentColor),
                             modifier = Modifier

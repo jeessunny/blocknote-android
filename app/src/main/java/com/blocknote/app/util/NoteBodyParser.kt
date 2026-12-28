@@ -201,10 +201,28 @@ object NoteBodyParser {
     }
 
     /**
-     * Toggles inline **bold**, *italic*, or __underline__ around [selectionStart]..[selectionEnd].
-     * - If selection is already wrapped (either including markers or directly inside markers), unwraps it.
-     * - If selection is non-empty and unwrapped, wraps it and keeps inner text selected.
-     * - If selection is collapsed, inserts paired markers and puts cursor between them.
+     * Returns which [TextFormat]s are currently active at [selectionStart]..[selectionEnd].
+     */
+    fun activeFormatsAt(text: String, selectionStart: Int, selectionEnd: Int): Set<TextFormat> {
+        if (text.isEmpty()) return emptySet()
+        val start = minOf(selectionStart, selectionEnd).coerceIn(0, text.length)
+        val end = maxOf(selectionStart, selectionEnd).coerceIn(0, text.length)
+        val spans = findFormatSpans(text)
+        return spans.filter { span ->
+            if (start == end) {
+                start in span.contentStart..span.contentEnd
+            } else {
+                start >= span.contentStart && end <= span.contentEnd
+            }
+        }.map { it.format }.toSet()
+    }
+
+    /**
+     * Span-aware, idempotent toggle for inline **bold**, *italic*, and __underline__.
+     * - If cursor or selection is inside an existing span of [format], unwraps that span cleanly.
+     * - If selection overlaps or contains existing spans of [format], strips inner redundant markers
+     *   first so double-wrapping (like `****text****`) can never happen.
+     * - Otherwise wraps the selection cleanly once (or inserts an empty pair for a collapsed cursor).
      */
     fun toggleFormatForSelection(
         text: String,
@@ -217,7 +235,7 @@ object NoteBodyParser {
         val marker = format.marker
         val mLen = marker.length
 
-        // Check if markers sit directly OUTSIDE the selection
+        // 1. Exact outer markers directly touching selection
         val hasOuterMarkers = start >= mLen &&
             end + mLen <= text.length &&
             text.substring(start - mLen, start) == marker &&
@@ -228,28 +246,81 @@ object NoteBodyParser {
             val newText = text.removeRange(end, end + mLen).removeRange(start - mLen, start)
             return ToggleTaskResult(
                 text = newText,
-                selectionStart = start - mLen,
-                selectionEnd = end - mLen,
+                selectionStart = (start - mLen).coerceIn(0, newText.length),
+                selectionEnd = (end - mLen).coerceIn(0, newText.length),
             )
         }
 
-        val selected = text.substring(start, end)
-        // Check if selection itself starts and ends with the exact marker
-        if (selected.length >= mLen * 2 &&
-            selected.startsWith(marker) &&
-            selected.endsWith(marker) &&
-            !(format == TextFormat.ITALIC && selected.startsWith("**") && selected.endsWith("**") && selected.length >= 4 && !selected.startsWith("***"))
-        ) {
-            val inner = selected.substring(mLen, selected.length - mLen)
-            val newText = text.replaceRange(start, end, inner)
+        // 2. Check existing spans of the SAME format to prevent nested/broken markers (e.g. ****word****)
+        val sameFormatSpans = findFormatSpans(text).filter { it.format == format }
+
+        // 2a. Cursor or selection falls inside (or equals) an existing span of the same format -> unwrap it!
+        val enclosingSpan = sameFormatSpans.firstOrNull { span ->
+            if (start == end) {
+                start in span.start..span.end
+            } else {
+                start >= span.start && end <= span.end
+            }
+        }
+        if (enclosingSpan != null) {
+            val newText = text
+                .removeRange(enclosingSpan.end - mLen, enclosingSpan.end)
+                .removeRange(enclosingSpan.start, enclosingSpan.start + mLen)
+            val adjStart = when {
+                start <= enclosingSpan.start -> start
+                start < enclosingSpan.start + mLen -> enclosingSpan.start
+                start <= enclosingSpan.end - mLen -> start - mLen
+                start < enclosingSpan.end -> enclosingSpan.end - mLen * 2
+                else -> start - mLen * 2
+            }
+            val adjEnd = when {
+                end <= enclosingSpan.start -> end
+                end < enclosingSpan.start + mLen -> enclosingSpan.start
+                end <= enclosingSpan.end - mLen -> end - mLen
+                end < enclosingSpan.end -> enclosingSpan.end - mLen * 2
+                else -> end - mLen * 2
+            }
             return ToggleTaskResult(
                 text = newText,
-                selectionStart = start,
-                selectionEnd = start + inner.length,
+                selectionStart = adjStart.coerceIn(0, newText.length),
+                selectionEnd = adjEnd.coerceIn(0, newText.length),
             )
         }
 
-        // If collapsed cursor sits inside a bold/italic/underline pair, insert pair and center cursor
+        // 2b. Selection overlaps one or more existing spans of the same format -> strip inner markers first
+        val overlappingSpans = if (start < end) {
+            sameFormatSpans.filter { span -> span.start < end && span.end > start }
+        } else emptyList()
+
+        if (overlappingSpans.isNotEmpty()) {
+            // Merge selection with any partially-overlapped spans so no stray half-marker remains
+            val rangeStart = minOf(start, overlappingSpans.minOf { it.start })
+            val rangeEnd = maxOf(end, overlappingSpans.maxOf { it.end })
+            val markerIndices = BooleanArray(text.length)
+            for (span in overlappingSpans) {
+                for (k in span.start until (span.start + mLen).coerceAtMost(text.length)) {
+                    markerIndices[k] = true
+                }
+                for (k in (span.end - mLen).coerceAtLeast(0) until span.end.coerceAtMost(text.length)) {
+                    markerIndices[k] = true
+                }
+            }
+            val cleanedInner = buildString {
+                for (idx in rangeStart until rangeEnd) {
+                    if (!markerIndices[idx]) append(text[idx])
+                }
+            }
+            val wrapped = "$marker$cleanedInner$marker"
+            val newText = text.replaceRange(rangeStart, rangeEnd, wrapped)
+            return ToggleTaskResult(
+                text = newText,
+                selectionStart = rangeStart + mLen,
+                selectionEnd = rangeStart + mLen + cleanedInner.length,
+            )
+        }
+
+        // 3. Normal case: wrap cleanly once
+        val selected = text.substring(start, end)
         val wrapped = "$marker$selected$marker"
         val newText = text.replaceRange(start, end, wrapped)
         return ToggleTaskResult(

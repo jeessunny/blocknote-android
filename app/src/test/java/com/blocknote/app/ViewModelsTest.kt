@@ -116,7 +116,7 @@ class ViewModelsTest {
     }
 
     @Test
-    fun editorFormatsTitleIndependentlyWithoutLeakingIntoBody() = runTest {
+    fun editorDisablesHeadingFormattingAndFormatsBodyCleanly() = runTest {
         val repo = FakeNotesDataSource()
         val settings = FakeSettingsDataSource()
         val vm = EditorViewModel(
@@ -132,15 +132,16 @@ class ViewModelsTest {
             assertEquals("", newNote.tag)
             assertEquals(NoteColor.SKY, newNote.color)
 
-            // Focus TITLE and apply Bold — body must remain untouched!
+            // Focus TITLE and try Bold — must be completely ignored!
             vm.onActiveFieldChange(EditorField.TITLE)
             awaitItem()
             vm.onTitleValueChange(TextFieldValue("Heading", TextRange(0, 7)))
             awaitItem()
             vm.onToggleFormat(TextFormat.BOLD)
-            val afterTitleBold = awaitItem()
-            assertEquals("**Heading**", afterTitleBold.titleValue.text)
-            assertEquals("", afterTitleBold.bodyValue.text)
+            advanceUntilIdle()
+            val afterBoldAttempt = expectMostRecentItem()
+            assertEquals("Heading", afterBoldAttempt.titleValue.text)
+            assertEquals("", afterBoldAttempt.bodyValue.text)
 
             // Focus BODY and apply Italic
             vm.onActiveFieldChange(EditorField.BODY)

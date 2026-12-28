@@ -36,6 +36,7 @@ data class NoteEntity(
     val createdAt: Long,
     val updatedAt: Long,
     val trashedAt: Long?,
+    val sortIndex: Int = 0,
 ) {
     fun toDomain(): Note {
         val checklist = try {
@@ -60,6 +61,7 @@ data class NoteEntity(
             createdAt = createdAt,
             updatedAt = updatedAt,
             trashedAt = trashedAt,
+            sortIndex = sortIndex,
         )
     }
 
@@ -80,6 +82,7 @@ data class NoteEntity(
             createdAt = note.createdAt,
             updatedAt = note.updatedAt,
             trashedAt = note.trashedAt,
+            sortIndex = note.sortIndex,
         )
     }
 }

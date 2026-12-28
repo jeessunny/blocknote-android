@@ -31,6 +31,7 @@ interface NotesDataSource {
     suspend fun saveNote(note: Note)
     suspend fun setPinned(id: String, pinned: Boolean)
     suspend fun setColor(id: String, color: NoteColor)
+    suspend fun reorderNotes(orderedIds: List<String>)
     suspend fun setArchived(id: String, archived: Boolean)
     suspend fun moveToTrash(id: String)
     suspend fun restoreFromTrash(id: String)
@@ -121,6 +122,12 @@ class NotesRepository(
 
     override suspend fun setColor(id: String, color: NoteColor) {
         dao.setColor(id, color.key, System.currentTimeMillis())
+    }
+
+    override suspend fun reorderNotes(orderedIds: List<String>) {
+        orderedIds.forEachIndexed { index, id ->
+            dao.updateSortIndex(id, index)
+        }
     }
 
     override suspend fun setArchived(id: String, archived: Boolean) {

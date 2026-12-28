@@ -37,6 +37,7 @@ fun NoteCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     isSelected: Boolean = false,
+    isDragging: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     footerExtra: (@Composable () -> Unit)? = null,
     showArrowOnWide: Boolean = true,
@@ -71,11 +72,19 @@ fun NoteCard(
     BrutalSurface(
         modifier = modifier.fillMaxWidth(),
         backgroundColor = cardBg,
-        borderColor = if (isSelected) palette.primaryContainer else palette.outline,
+        borderColor = when {
+            isSelected -> palette.primaryContainer
+            isDragging -> palette.outline
+            else -> palette.outline
+        },
         shadowColor = if (isSelected) palette.primaryContainer else palette.shadow,
-        borderWidth = if (isSelected) 3.dp else 2.dp,
+        borderWidth = when {
+            isSelected -> 3.dp
+            isDragging -> 2.5.dp
+            else -> 2.dp
+        },
         cornerRadius = 8.dp,
-        shadowOffset = 4.dp,
+        shadowOffset = if (isDragging) 10.dp else 4.dp,
         onClick = onClick,
         onLongClick = onLongClick,
         contentPadding = PaddingValues(16.dp),
@@ -182,10 +191,12 @@ fun NoteCard(
                 }
 
                 if (blocks.isNotEmpty()) {
-                    val maxPreviewBlocks = if (wideLayout) 5 else 3
+                    val maxPreviewBlocks = if (wideLayout) 6 else 4
+                    var shownItems = 0
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        blocks.take(maxPreviewBlocks).forEach { block ->
-                            when (block) {
+                        var i = 0
+                        while (i < blocks.size && shownItems < maxPreviewBlocks) {
+                            when (val block = blocks[i]) {
                                 is NoteBlock.TaskLine -> {
                                     val formatted = remember(block.text) {
                                         NoteBodyParser.buildFormattedPreview(block.text.ifBlank { " " })
@@ -216,18 +227,31 @@ fun NoteCard(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
+                                    shownItems++
+                                    i++
                                 }
                                 is NoteBlock.TextLine -> {
-                                    val formatted = remember(block.text) {
-                                        NoteBodyParser.buildFormattedPreview(block.text)
+                                    // Merge consecutive text paragraphs into ONE Text so paragraph 1
+                                    // never shows "..." mid-sentence before paragraph 2 starts!
+                                    val textGroup = mutableListOf<String>()
+                                    while (i < blocks.size && blocks[i] is NoteBlock.TextLine) {
+                                        textGroup.add((blocks[i] as NoteBlock.TextLine).text)
+                                        i++
+                                    }
+                                    val combinedText = textGroup.joinToString("\n")
+                                    val remainingLines = (maxPreviewBlocks - shownItems).coerceAtLeast(1)
+                                    val formatted = remember(combinedText) {
+                                        NoteBodyParser.buildFormattedPreview(combinedText)
                                     }
                                     Text(
                                         text = formatted,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = contentColor,
-                                        maxLines = if (wideLayout) 2 else 3,
+                                        maxLines = if (wideLayout) maxOf(remainingLines, 4) else maxOf(remainingLines, 3),
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    // Stop after showing a long multi-line text block that fills the card preview
+                                    shownItems += remainingLines
                                 }
                             }
                         }

@@ -4,10 +4,12 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [NoteEntity::class, CustomTagEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class BlockNoteDatabase : RoomDatabase() {
@@ -15,6 +17,12 @@ abstract class BlockNoteDatabase : RoomDatabase() {
 
     companion object {
         private const val DB_NAME = "blocknote.db"
+
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE notes ADD COLUMN sortIndex INTEGER NOT NULL DEFAULT 0")
+            }
+        }
 
         @Volatile
         private var instance: BlockNoteDatabase? = null
@@ -25,7 +33,10 @@ abstract class BlockNoteDatabase : RoomDatabase() {
                     context.applicationContext,
                     BlockNoteDatabase::class.java,
                     DB_NAME,
-                ).build().also { instance = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { instance = it }
             }
     }
 }

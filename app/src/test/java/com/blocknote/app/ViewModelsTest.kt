@@ -57,8 +57,8 @@ class ViewModelsTest {
             val loaded = awaitItem()
             assertEquals("Zebra Note", loaded.recentNotes.first().title)
 
-            // Sort by Title A-Z
-            homeVm.onSortOrderChange(SortOrder.TITLE)
+            // Sort by Newest Created
+            homeVm.onSortOrderChange(SortOrder.CREATED)
             assertEquals("Alpha Note", awaitItem().recentNotes.first().title)
 
             // Multi-select: long-press first, tap second, bulk pin
@@ -171,6 +171,64 @@ class ViewModelsTest {
             vm.onBodyValueChange(TextFieldValue("Mutated"))
             advanceUntilIdle()
             expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun editorUndoAndRedoRestorePreviousSnapshots() = runTest {
+        val repo = FakeNotesDataSource()
+        val settings = FakeSettingsDataSource()
+        val vm = EditorViewModel(noteIdArg = null, notesRepo = repo, settingsRepo = settings)
+
+        vm.uiState.test {
+            awaitItem() // initial
+            awaitItem() // loaded new note
+
+            vm.onBodyValueChange(TextFieldValue("First", TextRange(5)))
+            val step1 = awaitItem()
+            assertEquals("First", step1.body)
+            assertTrue(step1.canUndo)
+            assertFalse(step1.canRedo)
+
+            vm.onBodyValueChange(TextFieldValue("First Second", TextRange(12)))
+            assertEquals("First Second", awaitItem().body)
+
+            vm.onUndo()
+            val undone = awaitItem()
+            assertEquals("First", undone.body)
+            assertTrue(undone.canRedo)
+
+            vm.onRedo()
+            val redone = awaitItem()
+            assertEquals("First Second", redone.body)
+            assertFalse(redone.canRedo)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun homeViewModelPersistsCustomDragReorder() = runTest {
+        val seed = listOf(
+            Note(id = "a", title = "Top", body = "1", updatedAt = 300),
+            Note(id = "b", title = "Middle", body = "2", updatedAt = 200),
+            Note(id = "c", title = "Bottom", body = "3", updatedAt = 100),
+        )
+        val repo = FakeNotesDataSource(seed)
+        val settings = FakeSettingsDataSource()
+        val vm = HomeViewModel(repo, settings)
+
+        vm.uiState.test {
+            awaitItem() // initial
+            val loaded = awaitItem()
+            assertEquals(listOf("a", "b", "c"), loaded.recentNotes.map { it.id })
+
+            // Drag "c" to the top position
+            vm.onReorderSection(listOf("c", "a", "b"))
+            advanceUntilIdle()
+            val reordered = expectMostRecentItem()
+            assertEquals(SortOrder.CUSTOM, reordered.sortOrder)
+            assertEquals(listOf("c", "a", "b"), reordered.recentNotes.map { it.id })
             cancelAndIgnoreRemainingEvents()
         }
     }

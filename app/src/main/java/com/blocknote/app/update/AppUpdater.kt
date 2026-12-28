@@ -85,6 +85,54 @@ object AppUpdater {
             .split('.')
             .map { it.toIntOrNull() ?: 0 }
 
+    /**
+     * Converts GitHub Release Markdown into clean, readable plain text with zero markup symbols
+     * and removes noisy auto-generated "Full Changelog" URL lines.
+     */
+    fun stripReleaseNotesMarkup(raw: String): String {
+        if (raw.isBlank()) return "Bug fixes and improvements."
+        val cleanedLines = raw.lines().mapNotNull { line ->
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) return@mapNotNull ""
+            // Drop noisy auto-generated compare links
+            if (trimmed.contains("Full Changelog", ignoreCase = true) ||
+                trimmed.startsWith("https://github.com/")
+            ) {
+                return@mapNotNull null
+            }
+            var text = trimmed
+                // Headings: "## What's Changed" -> "What's Changed"
+                .replace(Regex("^#{1,6}\\s+"), "")
+                // Markdown links: "[label](url)" -> "label"
+                .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
+                // Strip bold, italic, underline, strikethrough, code backticks
+                .replace(Regex("\\*\\*([^*]+)\\*\\*"), "$1")
+                .replace(Regex("__([^_]+)__"), "$1")
+                .replace(Regex("\\*([^*]+)\\*"), "$1")
+                .replace(Regex("~~([^~]+)~~"), "$1")
+                .replace("`", "")
+                .replace("**", "")
+                .replace("__", "")
+            // Clean bullet markers into simple dot bullets
+            text = when {
+                text.startsWith("- ") -> "• " + text.removePrefix("- ").trim()
+                text.startsWith("* ") -> "• " + text.removePrefix("* ").trim()
+                else -> text
+            }
+            text.trim()
+        }
+
+        // Collapse multiple blank lines
+        val result = buildList<String> {
+            for (line in cleanedLines) {
+                if (line.isEmpty() && (isEmpty() || last().isEmpty())) continue
+                add(line)
+            }
+        }.dropLastWhile { it.isEmpty() }.joinToString("\n")
+
+        return result.ifBlank { "Bug fixes and improvements." }
+    }
+
     suspend fun checkForUpdate(
         currentVersion: String,
     ): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
@@ -115,7 +163,7 @@ object AppUpdater {
                     UpdateInfo(
                         versionName = cleanLatest,
                         tagName = release.tagName,
-                        releaseNotes = release.body.trim().ifEmpty { "Bug fixes and improvements." },
+                        releaseNotes = stripReleaseNotesMarkup(release.body),
                         apkDownloadUrl = apkAsset.browserDownloadUrl,
                         apkFileName = apkAsset.name,
                         apkSizeBytes = apkAsset.size,

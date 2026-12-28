@@ -21,6 +21,7 @@ data class Note(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val trashedAt: Long? = null,
+    val sortIndex: Int = 0,
 ) {
     private val effectiveBody: String
         get() = NoteBodyParser.mergeLegacyChecklist(body, checklist)

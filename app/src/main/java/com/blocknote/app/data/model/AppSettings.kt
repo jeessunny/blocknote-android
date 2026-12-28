@@ -14,7 +14,7 @@ enum class LayoutMode(val label: String) {
 enum class SortOrder(val label: String) {
     UPDATED("Recently Updated"),
     CREATED("Newest Created"),
-    TITLE("Title A–Z"),
+    CUSTOM("Custom"),
 }
 
 data class AppSettings(

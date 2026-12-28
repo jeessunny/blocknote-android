@@ -96,6 +96,14 @@ class FakeNotesDataSource(
         notes.value = notes.value.map { if (it.id == id) it.copy(color = color) else it }
     }
 
+    override suspend fun reorderNotes(orderedIds: List<String>) {
+        val indexMap = orderedIds.withIndex().associate { (i, id) -> id to i }
+        notes.value = notes.value.map { note ->
+            val idx = indexMap[note.id]
+            if (idx != null) note.copy(sortIndex = idx) else note
+        }
+    }
+
     override suspend fun setArchived(id: String, archived: Boolean) {
         notes.value = notes.value.map {
             if (it.id == id) it.copy(isArchived = archived, isPinned = false, isTrashed = false) else it

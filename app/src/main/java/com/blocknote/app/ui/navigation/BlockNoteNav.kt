@@ -77,6 +77,7 @@ fun BlockNoteNavHost(container: AppContainer) {
                 onResetFilters = vm::onResetFilters,
                 onToggleLayout = vm::onToggleLayoutMode,
                 onSortOrderChange = vm::onSortOrderChange,
+                onReorderSection = vm::onReorderSection,
                 onStartSelection = vm::onStartSelection,
                 onToggleSelection = vm::onToggleSelection,
                 onToggleSelectAllVisible = vm::onToggleSelectAllVisible,
@@ -103,6 +104,34 @@ fun BlockNoteNavHost(container: AppContainer) {
                             val label = if (ids.size == 1) "Moved to Trash" else "Moved ${ids.size} notes to Trash"
                             val res = homeSnackbar.showSnackbar(
                                 message = label,
+                                actionLabel = "Undo",
+                                duration = SnackbarDuration.Short,
+                            )
+                            if (res == SnackbarResult.ActionPerformed) {
+                                vm.onRestoreManyFromTrash(ids)
+                            }
+                        }
+                    }
+                },
+                onSwipeArchive = { note ->
+                    vm.onArchiveSingle(note.id) { ids ->
+                        scope.launch {
+                            val res = homeSnackbar.showSnackbar(
+                                message = "Moved to Archive",
+                                actionLabel = "Undo",
+                                duration = SnackbarDuration.Short,
+                            )
+                            if (res == SnackbarResult.ActionPerformed) {
+                                vm.onUnarchiveMany(ids)
+                            }
+                        }
+                    }
+                },
+                onSwipeTrash = { note ->
+                    vm.onTrashSingle(note.id) { ids ->
+                        scope.launch {
+                            val res = homeSnackbar.showSnackbar(
+                                message = "Moved to Trash",
                                 actionLabel = "Undo",
                                 duration = SnackbarDuration.Short,
                             )
@@ -148,6 +177,8 @@ fun BlockNoteNavHost(container: AppContainer) {
                 onToggleFormat = vm::onToggleFormat,
                 onToggleTodoForSelection = vm::onToggleTodoForSelection,
                 onToggleCheckboxAtLine = vm::onToggleCheckboxAtLine,
+                onUndo = vm::onUndo,
+                onRedo = vm::onRedo,
                 onSaveNow = { onDone -> vm.saveNow(onDone) },
                 onArchive = {
                     val savedId = uiState.noteId

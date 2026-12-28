@@ -28,6 +28,13 @@ enum class EditorField {
     BODY,
 }
 
+private data class EditorSnapshot(
+    val titleValue: TextFieldValue,
+    val bodyValue: TextFieldValue,
+)
+
+private const val MAX_HISTORY_SIZE = 40
+
 data class EditorUiState(
     val noteId: String = "",
     val isNewNote: Boolean = true,
@@ -43,6 +50,8 @@ data class EditorUiState(
     val updatedAt: Long = System.currentTimeMillis(),
     val availableTags: List<String> = emptyList(),
     val confirmBeforeDelete: Boolean = true,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
     val isLoaded: Boolean = false,
     val isDirty: Boolean = false,
     val saveStatusText: String = "New note",
@@ -72,6 +81,8 @@ class EditorViewModel(
 ) : ViewModel() {
 
     private val localState = MutableStateFlow(EditorUiState())
+    private val undoStack = ArrayDeque<EditorSnapshot>()
+    private val redoStack = ArrayDeque<EditorSnapshot>()
 
     val uiState: StateFlow<EditorUiState> = combine(
         localState,
@@ -99,6 +110,19 @@ class EditorViewModel(
 
     init {
         loadInitial()
+    }
+
+    private fun pushUndoSnapshot(current: EditorUiState) {
+        val snap = EditorSnapshot(current.titleValue, current.bodyValue)
+        val last = undoStack.lastOrNull()
+        if (last != null && last.titleValue.text == snap.titleValue.text && last.bodyValue.text == snap.bodyValue.text) {
+            return
+        }
+        undoStack.addLast(snap)
+        if (undoStack.size > MAX_HISTORY_SIZE) {
+            undoStack.removeFirst()
+        }
+        redoStack.clear()
     }
 
     private fun loadInitial() {
@@ -174,28 +198,96 @@ class EditorViewModel(
 
     fun onTitleValueChange(value: TextFieldValue) {
         if (localState.value.isTrashed) return
-        val textChanged = value.text != localState.value.titleValue.text
-        localState.update {
-            if (textChanged) {
-                it.copy(titleValue = value, isDirty = true, saveStatusText = "Unsaved")
-            } else {
-                it.copy(titleValue = value)
+        val current = localState.value
+        val textChanged = value.text != current.titleValue.text
+        if (textChanged) {
+            pushUndoSnapshot(current)
+            localState.update {
+                it.copy(
+                    titleValue = value,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty(),
+                    isDirty = true,
+                    saveStatusText = "Unsaved",
+                )
             }
+            scheduleAutosave()
+        } else {
+            localState.update { it.copy(titleValue = value) }
         }
-        if (textChanged) scheduleAutosave()
     }
 
     fun onBodyValueChange(value: TextFieldValue) {
         if (localState.value.isTrashed) return
-        val textChanged = value.text != localState.value.bodyValue.text
-        localState.update {
-            if (textChanged) {
-                it.copy(bodyValue = value, isDirty = true, saveStatusText = "Unsaved")
-            } else {
-                it.copy(bodyValue = value)
-            }
+        val current = localState.value
+        val textChanged = value.text != current.bodyValue.text
+        if (!textChanged) {
+            localState.update { it.copy(bodyValue = value) }
+            return
         }
-        if (textChanged) scheduleAutosave()
+
+        pushUndoSnapshot(current)
+        val smart = NoteBodyParser.handleSmartBodyEdit(
+            oldText = current.bodyValue.text,
+            newText = value.text,
+            newSelectionStart = value.selection.start,
+            newSelectionEnd = value.selection.end,
+        )
+        val finalBody = if (smart != null) {
+            TextFieldValue(
+                text = smart.text,
+                selection = TextRange(smart.selectionStart, smart.selectionEnd),
+            )
+        } else {
+            value
+        }
+
+        localState.update {
+            it.copy(
+                bodyValue = finalBody,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                isDirty = true,
+                saveStatusText = "Unsaved",
+            )
+        }
+        scheduleAutosave()
+    }
+
+    fun onUndo() {
+        if (localState.value.isTrashed || undoStack.isEmpty()) return
+        val current = localState.value
+        redoStack.addLast(EditorSnapshot(current.titleValue, current.bodyValue))
+        val prev = undoStack.removeLast()
+        localState.update {
+            it.copy(
+                titleValue = prev.titleValue,
+                bodyValue = prev.bodyValue,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                isDirty = true,
+                saveStatusText = "Unsaved",
+            )
+        }
+        scheduleAutosave()
+    }
+
+    fun onRedo() {
+        if (localState.value.isTrashed || redoStack.isEmpty()) return
+        val current = localState.value
+        undoStack.addLast(EditorSnapshot(current.titleValue, current.bodyValue))
+        val next = redoStack.removeLast()
+        localState.update {
+            it.copy(
+                titleValue = next.titleValue,
+                bodyValue = next.bodyValue,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                isDirty = true,
+                saveStatusText = "Unsaved",
+            )
+        }
+        scheduleAutosave()
     }
 
     fun onColorChange(color: NoteColor) {
@@ -231,24 +323,26 @@ class EditorViewModel(
         scheduleAutosave()
     }
 
-    /**
-     * Toggles inline **bold**, *italic*, or __underline__ on the note body only.
-     * Formatting the Heading/Title is disabled so titles stay clean and uniform.
-     */
     fun onToggleFormat(format: TextFormat) {
         if (localState.value.isTrashed || localState.value.activeField == EditorField.TITLE) return
-        localState.update { current ->
-            val result = NoteBodyParser.toggleFormatForSelection(
-                text = current.bodyValue.text,
-                selectionStart = current.bodyValue.selection.start,
-                selectionEnd = current.bodyValue.selection.end,
-                format = format,
-            )
-            current.copy(
-                bodyValue = current.bodyValue.copy(
+        val current = localState.value
+        val result = NoteBodyParser.toggleFormatForSelection(
+            text = current.bodyValue.text,
+            selectionStart = current.bodyValue.selection.start,
+            selectionEnd = current.bodyValue.selection.end,
+            format = format,
+        )
+        if (result.text != current.bodyValue.text) {
+            pushUndoSnapshot(current)
+        }
+        localState.update {
+            it.copy(
+                bodyValue = it.bodyValue.copy(
                     text = result.text,
                     selection = TextRange(result.selectionStart, result.selectionEnd),
                 ),
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
                 isDirty = true,
                 saveStatusText = "Unsaved",
             )
@@ -258,17 +352,23 @@ class EditorViewModel(
 
     fun onToggleTodoForSelection() {
         if (localState.value.isTrashed || localState.value.activeField == EditorField.TITLE) return
-        localState.update { current ->
-            val result = NoteBodyParser.toggleTaskLinesForSelection(
-                text = current.bodyValue.text,
-                selectionStart = current.bodyValue.selection.start,
-                selectionEnd = current.bodyValue.selection.end,
-            )
-            current.copy(
-                bodyValue = current.bodyValue.copy(
+        val current = localState.value
+        val result = NoteBodyParser.toggleTaskLinesForSelection(
+            text = current.bodyValue.text,
+            selectionStart = current.bodyValue.selection.start,
+            selectionEnd = current.bodyValue.selection.end,
+        )
+        if (result.text != current.bodyValue.text) {
+            pushUndoSnapshot(current)
+        }
+        localState.update {
+            it.copy(
+                bodyValue = it.bodyValue.copy(
                     text = result.text,
                     selection = TextRange(result.selectionStart, result.selectionEnd),
                 ),
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
                 isDirty = true,
                 saveStatusText = "Unsaved",
             )
@@ -278,16 +378,20 @@ class EditorViewModel(
 
     fun onToggleCheckboxAtLine(lineIndex: Int) {
         if (localState.value.isTrashed) return
-        localState.update { current ->
-            val updatedText = NoteBodyParser.toggleCheckboxAtLine(current.bodyValue.text, lineIndex)
-            if (updatedText == current.bodyValue.text) return@update current
-            val safeStart = current.bodyValue.selection.start.coerceIn(0, updatedText.length)
-            val safeEnd = current.bodyValue.selection.end.coerceIn(0, updatedText.length)
-            current.copy(
-                bodyValue = current.bodyValue.copy(
+        val current = localState.value
+        val updatedText = NoteBodyParser.toggleCheckboxAtLine(current.bodyValue.text, lineIndex)
+        if (updatedText == current.bodyValue.text) return
+        pushUndoSnapshot(current)
+        val safeStart = current.bodyValue.selection.start.coerceIn(0, updatedText.length)
+        val safeEnd = current.bodyValue.selection.end.coerceIn(0, updatedText.length)
+        localState.update {
+            it.copy(
+                bodyValue = it.bodyValue.copy(
                     text = updatedText,
                     selection = TextRange(safeStart, safeEnd),
                 ),
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
                 isDirty = true,
                 saveStatusText = "Unsaved",
             )

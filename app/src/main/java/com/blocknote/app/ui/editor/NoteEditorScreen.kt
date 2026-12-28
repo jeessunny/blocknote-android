@@ -27,6 +27,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Redo
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
@@ -234,6 +236,8 @@ fun NoteEditorScreen(
     onToggleFormat: (TextFormat) -> Unit,
     onToggleTodoForSelection: () -> Unit,
     onToggleCheckboxAtLine: (Int) -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
     onSaveNow: (onComplete: () -> Unit) -> Unit,
     onArchive: () -> Unit,
     onTrash: () -> Unit,
@@ -300,7 +304,7 @@ fun NoteEditorScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         BrutalIconButton(
                             icon = Icons.AutoMirrored.Outlined.ArrowBack,
@@ -308,16 +312,40 @@ fun NoteEditorScreen(
                             onClick = navigateBackWithSave,
                             containerColor = palette.surfaceElevated,
                             contentColor = palette.onSurface,
+                            size = 38.dp,
+                            iconSize = 19.dp,
+                            shadowOffset = 2.dp,
                         )
-                        BrutalBadge(
-                            text = if (uiState.isTrashed) "Trashed" else uiState.saveStatusText,
-                            backgroundColor = if (uiState.isDirty && !uiState.isTrashed) {
-                                palette.noteButter
-                            } else palette.badgeBg,
-                            contentColor = if (uiState.isDirty && !uiState.isTrashed) {
-                                palette.onNoteButter
-                            } else palette.badgeText,
-                        )
+                        if (!uiState.isTrashed) {
+                            BrutalIconButton(
+                                icon = Icons.AutoMirrored.Outlined.Undo,
+                                contentDescription = "Undo",
+                                onClick = { if (uiState.canUndo) onUndo() },
+                                containerColor = if (uiState.canUndo) palette.surfaceElevated else palette.surfaceSubtle,
+                                contentColor = if (uiState.canUndo) palette.onSurface else palette.onSurfaceVariant.copy(alpha = 0.4f),
+                                size = 34.dp,
+                                iconSize = 18.dp,
+                                cornerRadius = 6.dp,
+                                shadowOffset = if (uiState.canUndo) 2.dp else 0.dp,
+                            )
+                            BrutalIconButton(
+                                icon = Icons.AutoMirrored.Outlined.Redo,
+                                contentDescription = "Redo",
+                                onClick = { if (uiState.canRedo) onRedo() },
+                                containerColor = if (uiState.canRedo) palette.surfaceElevated else palette.surfaceSubtle,
+                                contentColor = if (uiState.canRedo) palette.onSurface else palette.onSurfaceVariant.copy(alpha = 0.4f),
+                                size = 34.dp,
+                                iconSize = 18.dp,
+                                cornerRadius = 6.dp,
+                                shadowOffset = if (uiState.canRedo) 2.dp else 0.dp,
+                            )
+                        } else {
+                            BrutalBadge(
+                                text = "Trashed",
+                                backgroundColor = palette.badgeBg,
+                                contentColor = palette.badgeText,
+                            )
+                        }
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,

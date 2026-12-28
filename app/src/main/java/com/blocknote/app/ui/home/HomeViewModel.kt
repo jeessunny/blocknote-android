@@ -99,9 +99,7 @@ class HomeViewModel(
         val comparator: Comparator<Note> = when (settings.sortOrder) {
             SortOrder.UPDATED -> compareByDescending<Note> { it.updatedAt }
             SortOrder.CREATED -> compareByDescending<Note> { it.createdAt }
-            SortOrder.TITLE -> compareBy<Note> {
-                NoteBodyParser.stripFormatMarkers(it.title).lowercase()
-            }.thenByDescending { it.updatedAt }
+            SortOrder.CUSTOM -> compareBy<Note> { it.sortIndex }.thenByDescending { it.updatedAt }
         }
 
         val pinned = filtered.filter { it.isPinned }.sortedWith(comparator)
@@ -151,6 +149,14 @@ class HomeViewModel(
     fun onSortOrderChange(order: SortOrder) {
         viewModelScope.launch {
             settingsRepo.setSortOrder(order)
+        }
+    }
+
+    fun onReorderSection(orderedIds: List<String>) {
+        if (orderedIds.isEmpty()) return
+        viewModelScope.launch {
+            notesRepo.reorderNotes(orderedIds)
+            settingsRepo.setSortOrder(SortOrder.CUSTOM)
         }
     }
 
@@ -209,6 +215,20 @@ class HomeViewModel(
         viewModelScope.launch {
             ids.forEach { notesRepo.moveToTrash(it) }
             onDone(ids)
+        }
+    }
+
+    fun onArchiveSingle(noteId: String, onDone: (List<String>) -> Unit = {}) {
+        viewModelScope.launch {
+            notesRepo.setArchived(noteId, true)
+            onDone(listOf(noteId))
+        }
+    }
+
+    fun onTrashSingle(noteId: String, onDone: (List<String>) -> Unit = {}) {
+        viewModelScope.launch {
+            notesRepo.moveToTrash(noteId)
+            onDone(listOf(noteId))
         }
     }
 

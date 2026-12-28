@@ -201,6 +201,95 @@ object NoteBodyParser {
     }
 
     /**
+     * Handles smart editing transitions between [oldText] and [newText]:
+     * 1. **Auto-continue checklist on Enter**: pressing Enter inside a task line with text inserts
+     *    a new `[ ] ` task line. Pressing Enter on an empty task line removes its prefix cleanly.
+     * 2. **Atomic checkbox Backspace**: backspacing into a task prefix (`[ ] ` / `[x] `) removes
+     *    the entire prefix at once so partial raw brackets like `[ ]` or `[` never appear.
+     */
+    fun handleSmartBodyEdit(
+        oldText: String,
+        newText: String,
+        newSelectionStart: Int,
+        newSelectionEnd: Int,
+    ): ToggleTaskResult? {
+        if (oldText == newText) return null
+
+        // Case 1: Single newline inserted (Enter pressed)
+        if (newText.length == oldText.length + 1 &&
+            newSelectionStart == newSelectionEnd &&
+            newSelectionStart > 0 &&
+            newText[newSelectionStart - 1] == '\n'
+        ) {
+            val insertPos = newSelectionStart - 1
+            val lineStart = oldText.lastIndexOf('\n', (insertPos - 1).coerceAtLeast(0))
+                .let { if (it == -1 || insertPos == 0) 0 else it + 1 }
+            val lineEnd = oldText.indexOf('\n', insertPos).let { if (it == -1) oldText.length else it }
+            val oldLine = oldText.substring(lineStart, lineEnd)
+            val pLen = taskPrefixLength(oldLine)
+
+            if (pLen > 0) {
+                val contentAfterPrefix = oldLine.substring(pLen)
+                return if (contentAfterPrefix.isBlank()) {
+                    // Empty task line -> remove checkbox prefix and stay on plain line
+                    val cleaned = oldText.removeRange(lineStart, lineStart + pLen)
+                    val cursor = (insertPos - pLen).coerceIn(0, cleaned.length)
+                    ToggleTaskResult(cleaned, cursor, cursor)
+                } else if (insertPos >= lineStart + pLen) {
+                    // Task line with content -> continue with a new unchecked task on next line
+                    val updated = newText.replaceRange(newSelectionStart, newSelectionStart, UNCHECKED_PREFIX)
+                    val cursor = newSelectionStart + UNCHECKED_PREFIX.length
+                    ToggleTaskResult(updated, cursor, cursor)
+                } else {
+                    null
+                }
+            }
+        }
+
+        // Case 2: Deletion broke an existing task prefix (e.g. Backspace right after the checkbox square)
+        if (newText.length < oldText.length) {
+            val oldLines = oldText.split('\n')
+            val newLines = newText.split('\n')
+            var oldOffset = 0
+            var newOffset = 0
+
+            // Find first line index that differs from oldText
+            val maxShared = minOf(oldLines.size, newLines.size)
+            for (i in 0 until maxShared) {
+                val oLine = oldLines[i]
+                val nLine = newLines[i]
+                if (oLine == nLine) {
+                    oldOffset += oLine.length + 1
+                    newOffset += nLine.length + 1
+                    continue
+                }
+                val oldPLen = taskPrefixLength(oLine)
+                if (oldPLen > 0 && taskPrefixLength(nLine) == 0) {
+                    val rest = oLine.substring(oldPLen)
+                    // If the user deleted part of the prefix (e.g. `[ ]item`, `[] item`, `[ item`),
+                    // remove the entire broken prefix remnant atomically.
+                    if (nLine.length < oLine.length && nLine.endsWith(rest)) {
+                        val brokenLen = nLine.length - rest.length
+                        if (brokenLen > 0) {
+                            val cleaned = newText.removeRange(newOffset, newOffset + brokenLen)
+                            val cursor = newOffset.coerceIn(0, cleaned.length)
+                            return ToggleTaskResult(cleaned, cursor, cursor)
+                        }
+                    } else if (nLine.isNotEmpty() && rest.isEmpty() && nLine.length < oldPLen) {
+                        // Empty task line where user backspaced into `[ ]` -> remove whole line remnant
+                        val cleaned = newText.removeRange(newOffset, newOffset + nLine.length)
+                        val cursor = newOffset.coerceIn(0, cleaned.length)
+                        return ToggleTaskResult(cleaned, cursor, cursor)
+                    }
+                }
+                break
+            }
+        }
+
+        return null
+    }
+
+    /**
      * Returns which [TextFormat]s are currently active at [selectionStart]..[selectionEnd].
      */
     fun activeFormatsAt(text: String, selectionStart: Int, selectionEnd: Int): Set<TextFormat> {

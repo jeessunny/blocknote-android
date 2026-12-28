@@ -110,6 +110,59 @@ class NoteBodyParserTest {
     }
 
     @Test
+    fun autoContinueChecklistOnEnterAndExitOnEmpty() {
+        val afterEnter = NoteBodyParser.handleSmartBodyEdit(
+            oldText = "[ ] Buy milk",
+            newText = "[ ] Buy milk\n",
+            newSelectionStart = 13,
+            newSelectionEnd = 13,
+        )
+        assertEquals("[ ] Buy milk\n[ ] ", afterEnter?.text)
+        assertEquals(afterEnter?.text?.length, afterEnter?.selectionStart)
+
+        // Pressing Enter on an empty task line converts it back to a plain empty line
+        val afterEmptyEnter = NoteBodyParser.handleSmartBodyEdit(
+            oldText = "[ ] Buy milk\n[ ] ",
+            newText = "[ ] Buy milk\n[ ] \n",
+            newSelectionStart = 18,
+            newSelectionEnd = 18,
+        )
+        assertEquals("[ ] Buy milk\n", afterEmptyEnter?.text)
+    }
+
+    @Test
+    fun backspaceRemovesCheckboxPrefixAtomicallyWithoutExposingBrackets() {
+        // Simulates user placing cursor right before "Milk" (after "[ ] ") and hitting Backspace
+        val broken = NoteBodyParser.handleSmartBodyEdit(
+            oldText = "Header\n[ ] Milk",
+            newText = "Header\n[ ]Milk",
+            newSelectionStart = 10,
+            newSelectionEnd = 10,
+        )
+        assertEquals("Header\nMilk", broken?.text)
+        assertEquals(7, broken?.selectionStart)
+
+        // Same for checked task line "[x] Done" -> "[x]Done"
+        val brokenChecked = NoteBodyParser.handleSmartBodyEdit(
+            oldText = "[x] Done",
+            newText = "[x]Done",
+            newSelectionStart = 3,
+            newSelectionEnd = 3,
+        )
+        assertEquals("Done", brokenChecked?.text)
+        assertEquals(0, brokenChecked?.selectionStart)
+
+        // Empty task line "[ ] " -> "[ ]"
+        val brokenEmpty = NoteBodyParser.handleSmartBodyEdit(
+            oldText = "[ ] ",
+            newText = "[ ]",
+            newSelectionStart = 3,
+            newSelectionEnd = 3,
+        )
+        assertEquals("", brokenEmpty?.text)
+    }
+
+    @Test
     fun mergesLegacyChecklistWithoutLosingText() {
         val merged = NoteBodyParser.mergeLegacyChecklist(
             "Notes header",

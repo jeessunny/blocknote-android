@@ -85,7 +85,8 @@ jobs:
           tag_name: ${{ steps.version.outputs.tag }}
           name: BLOCKNOTE ${{ steps.version.outputs.tag }}
           files: BLOCKNOTE-${{ steps.version.outputs.tag }}-signed.apk
-          generate_release_notes: true
+          body_path: RELEASE_NOTES.txt
+          generate_release_notes: false
           make_latest: true
 
       - name: Upload signed release APK artifact

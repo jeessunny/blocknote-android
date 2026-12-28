@@ -28,7 +28,7 @@ class AppUpdaterTest {
 
         val clean = AppUpdater.stripReleaseNotesMarkup(raw)
         assertFalse(clean.contains("##"))
-        assertFalse(clean.contains("**"))
+        assertFalse(clean.contains("*"))
         assertFalse(clean.contains("__"))
         assertFalse(clean.contains("`"))
         assertFalse(clean.contains("Full Changelog"))

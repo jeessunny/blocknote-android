@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.blocknote.app.BuildConfig
 import com.blocknote.app.ui.theme.BlockNoteThemeTokens
 import com.blocknote.app.update.AppUpdater
@@ -47,13 +49,18 @@ fun UpdateDialog(
         else -> return
     }
 
-    Dialog(onDismissRequest = { if (state !is UpdateState.Downloading) onDismiss() }) {
+    Dialog(
+        onDismissRequest = { if (state !is UpdateState.Downloading) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         BrutalSurface(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .padding(vertical = 24.dp),
             backgroundColor = palette.surface,
             cornerRadius = 12.dp,
             shadowOffset = 6.dp,
-            contentPadding = PaddingValues(20.dp),
+            contentPadding = PaddingValues(22.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(
@@ -85,18 +92,28 @@ fun UpdateDialog(
 
                 when (state) {
                     is UpdateState.Available -> {
+                        val plainNotes = AppUpdater.stripReleaseNotesMarkup(info.releaseNotes)
+                        Text(
+                            text = "CHANGELOG",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.onSurfaceVariant,
+                        )
                         BrutalSurface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(110.dp),
+                                .heightIn(min = 180.dp, max = 380.dp),
                             backgroundColor = palette.surfaceElevated,
                             cornerRadius = 8.dp,
                             shadowOffset = 2.dp,
-                            contentPadding = PaddingValues(12.dp),
+                            contentPadding = PaddingValues(16.dp),
                         ) {
-                            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
                                 Text(
-                                    text = info.releaseNotes,
+                                    text = plainNotes,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = palette.onSurface,
                                 )

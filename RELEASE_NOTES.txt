@@ -1,0 +1,8 @@
+BLOCKNOTE v0.1.5
+
+What's New and Fixed:
+• Fixed swipe to Archive and Trash so swiping cards removes them instantly with smooth GPU animation and no lag or stuck cards.
+• Enabled swipe to Archive and Trash in BOTH List and Grid layouts and across every sort order (Recently Updated, Newest Created, and Custom).
+• Fixed press-and-hold drag-to-arrange by resolving the gesture conflict with card long-click so reordering now works smoothly in both List and Grid layouts.
+• Enlarged the in-app update dialog with a dedicated scrollable CHANGELOG panel so release notes are easy to read.
+• Stripped all Markdown stars and formatting from release notes so changelogs always appear in clean plain text.

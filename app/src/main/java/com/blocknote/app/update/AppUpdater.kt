@@ -110,16 +110,20 @@ object AppUpdater {
                 .replace(Regex("__([^_]+)__"), "$1")
                 .replace(Regex("\\*([^*]+)\\*"), "$1")
                 .replace(Regex("~~([^~]+)~~"), "$1")
-                .replace("`", "")
-                .replace("**", "")
-                .replace("__", "")
-            // Clean bullet markers into simple dot bullets
+            // Clean bullet markers into simple dot bullets first
             text = when {
                 text.startsWith("- ") -> "• " + text.removePrefix("- ").trim()
                 text.startsWith("* ") -> "• " + text.removePrefix("* ").trim()
                 else -> text
             }
-            text.trim()
+            // Strip ALL remaining Markdown symbols including stray stars (*)
+            text = text
+                .replace("**", "")
+                .replace("__", "")
+                .replace("*", "")
+                .replace("`", "")
+                .trim()
+            text
         }
 
         // Collapse multiple blank lines

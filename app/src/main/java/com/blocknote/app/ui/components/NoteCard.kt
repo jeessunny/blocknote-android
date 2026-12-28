@@ -17,6 +17,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextDecoration
@@ -35,6 +36,7 @@ fun NoteCard(
     wideLayout: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
     footerExtra: (@Composable () -> Unit)? = null,
     showArrowOnWide: Boolean = true,
 ) {
@@ -50,11 +52,15 @@ fun NoteCard(
     }
     val badgeText = if (palette.isDark && note.color == NoteColor.WHITE) palette.onSurface else palette.onNoteButter
 
-    val mergedBody = NoteBodyParser.mergeLegacyChecklist(note.body, note.checklist)
-    val blocks = NoteBodyParser.parseBlocks(mergedBody).filter { block ->
-        when (block) {
-            is NoteBlock.TextLine -> block.text.isNotBlank()
-            is NoteBlock.TaskLine -> true
+    val mergedBody = remember(note.body, note.checklist) {
+        NoteBodyParser.mergeLegacyChecklist(note.body, note.checklist)
+    }
+    val blocks = remember(mergedBody) {
+        NoteBodyParser.parseBlocks(mergedBody).filter { block ->
+            when (block) {
+                is NoteBlock.TextLine -> block.text.isNotBlank()
+                is NoteBlock.TaskLine -> true
+            }
         }
     }
 
@@ -64,6 +70,7 @@ fun NoteCard(
         cornerRadius = 8.dp,
         shadowOffset = 4.dp,
         onClick = onClick,
+        onLongClick = onLongClick,
         contentPadding = PaddingValues(16.dp),
     ) {
         Column(
@@ -127,7 +134,6 @@ fun NoteCard(
                                     contentColor = badgeText,
                                 )
                             } else {
-                                // Keep pin aligned cleanly at the right edge when untagged
                                 Row {}
                             }
                             if (note.isPinned) {
@@ -155,6 +161,9 @@ fun NoteCard(
                         blocks.take(maxPreviewBlocks).forEach { block ->
                             when (block) {
                                 is NoteBlock.TaskLine -> {
+                                    val formatted = remember(block.text) {
+                                        NoteBodyParser.buildFormattedPreview(block.text.ifBlank { " " })
+                                    }
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -170,7 +179,7 @@ fun NoteCard(
                                             modifier = Modifier.size(16.dp),
                                         )
                                         Text(
-                                            text = block.text.ifBlank { " " },
+                                            text = formatted,
                                             style = MaterialTheme.typography.bodyMedium.copy(
                                                 textDecoration = if (block.checked) {
                                                     TextDecoration.LineThrough
@@ -183,8 +192,11 @@ fun NoteCard(
                                     }
                                 }
                                 is NoteBlock.TextLine -> {
+                                    val formatted = remember(block.text) {
+                                        NoteBodyParser.buildFormattedPreview(block.text)
+                                    }
                                     Text(
-                                        text = block.text,
+                                        text = formatted,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = contentColor,
                                         maxLines = if (wideLayout) 2 else 3,

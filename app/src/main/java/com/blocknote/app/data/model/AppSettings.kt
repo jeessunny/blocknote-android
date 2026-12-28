@@ -11,9 +11,16 @@ enum class LayoutMode(val label: String) {
     LIST("List"),
 }
 
+enum class SortOrder(val label: String) {
+    UPDATED("Recently Updated"),
+    CREATED("Newest Created"),
+    TITLE("Title A–Z"),
+}
+
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.LIGHT,
     val defaultLayout: LayoutMode = LayoutMode.GRID,
-    val defaultNoteColor: NoteColor = NoteColor.BUTTER,
+    val sortOrder: SortOrder = SortOrder.UPDATED,
     val confirmBeforeDelete: Boolean = true,
+    val autoPurgeTrash: Boolean = false,
 )

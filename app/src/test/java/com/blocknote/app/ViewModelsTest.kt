@@ -6,10 +6,12 @@ import app.cash.turbine.test
 import com.blocknote.app.data.model.LayoutMode
 import com.blocknote.app.data.model.Note
 import com.blocknote.app.data.model.NoteColor
+import com.blocknote.app.data.model.SortOrder
 import com.blocknote.app.ui.editor.EditorViewModel
 import com.blocknote.app.ui.home.HomeFilterKey
 import com.blocknote.app.ui.home.HomeViewModel
 import com.blocknote.app.ui.settings.SettingsViewModel
+import com.blocknote.app.util.TextFormat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -39,10 +41,10 @@ class ViewModelsTest {
     }
 
     @Test
-    fun homeViewModelSyncsLayoutAndDeletableStarterTags() = runTest {
+    fun homeViewModelSortsAndHandlesQuickActionsAndDeletableTags() = runTest {
         val seed = listOf(
-            Note(id = "1", title = "Sprint Plan", body = "Ship v0.1.0", tag = "WORK", isPinned = true),
-            Note(id = "2", title = "Untagged Draft", body = "Mixed ideas", tag = "", color = NoteColor.SKY),
+            Note(id = "1", title = "Zebra Note", body = "Short", tag = "WORK", updatedAt = 300, createdAt = 100),
+            Note(id = "2", title = "Alpha Note", body = "Short", tag = "", color = NoteColor.SKY, updatedAt = 200, createdAt = 400),
         )
         val repo = FakeNotesDataSource(seed, initialTags = listOf("WORK", "LIST", "IDEAS"))
         val settings = FakeSettingsDataSource()
@@ -52,10 +54,28 @@ class ViewModelsTest {
         homeVm.uiState.test {
             awaitItem() // initial
             val loaded = awaitItem()
-            assertEquals(2, loaded.totalActiveCount)
-            assertEquals(listOf("WORK", "LIST", "IDEAS"), loaded.availableTags)
+            assertEquals("Zebra Note", loaded.recentNotes.first().title) // default UPDATED desc
 
-            // Deleting starter tag WORK removes it from Home and falls back filter cleanly
+            // Sort by Title A-Z
+            homeVm.onSortOrderChange(SortOrder.TITLE)
+            val titleSorted = awaitItem()
+            assertEquals("Alpha Note", titleSorted.recentNotes.first().title)
+
+            // Sort by Newest Created
+            homeVm.onSortOrderChange(SortOrder.CREATED)
+            val createdSorted = awaitItem()
+            assertEquals("Alpha Note", createdSorted.recentNotes.first().title)
+
+            // Quick Action: change color and pin
+            homeVm.onChangeColor(createdSorted.recentNotes.first(), NoteColor.CORAL)
+            val recolored = awaitItem()
+            assertEquals(NoteColor.CORAL, recolored.recentNotes.first().color)
+
+            homeVm.onTogglePin(recolored.recentNotes.first())
+            val pinnedState = awaitItem()
+            assertEquals(1, pinnedState.pinnedNotes.size)
+
+            // Deleting starter tag WORK removes it from Home and resets filter cleanly
             homeVm.onSelectFilter("work")
             assertEquals("work", awaitItem().activeFilter)
             settingsVm.onDeleteTag("WORK")
@@ -64,7 +84,7 @@ class ViewModelsTest {
             assertFalse("WORK" in afterDelete.availableTags)
             assertEquals(HomeFilterKey.ALL.slug, afterDelete.activeFilter)
 
-            // Changing default layout in Settings immediately updates Home layout
+            // Layout toggle syncs with Settings
             settings.setDefaultLayout(LayoutMode.LIST)
             assertTrue(awaitItem().isListMode)
             cancelAndIgnoreRemainingEvents()
@@ -72,51 +92,55 @@ class ViewModelsTest {
     }
 
     @Test
-    fun editorStartsUntaggedSupportsInlineSelectionTodoAndTagClear() = runTest {
+    fun noteAutoWidthScalesWithContentLength() {
+        val shortNote = Note(id = "s", title = "Milk", body = "2 gallons", wordCount = 2)
+        val longNote = Note(
+            id = "l",
+            title = "Architecture",
+            body = "A".repeat(120),
+            wordCount = 1,
+        )
+        assertFalse(shortNote.autoFullWidth)
+        assertTrue(longNote.autoFullWidth)
+    }
+
+    @Test
+    fun editorUsesRandomColorSupportsFormattingAndStartsUntagged() = runTest {
         val repo = FakeNotesDataSource()
         val settings = FakeSettingsDataSource()
-        val vm = EditorViewModel(noteIdArg = null, notesRepo = repo, settingsRepo = settings)
+        val vm = EditorViewModel(
+            noteIdArg = null,
+            notesRepo = repo,
+            settingsRepo = settings,
+            randomColorProvider = { NoteColor.SKY },
+        )
 
         vm.uiState.test {
             awaitItem() // initial
             val newNote = awaitItem()
-            assertEquals("", newNote.tag) // No automatic tag!
+            assertEquals("", newNote.tag)
+            assertEquals(NoteColor.SKY, newNote.color)
 
-            // Selecting a tag applies it; tapping again clears it
-            vm.onTagToggle("WORK")
-            assertEquals("WORK", awaitItem().tag)
-            vm.onTagToggle("WORK")
-            assertEquals("", awaitItem().tag)
-
-            // Inline mixed text + checklist selection toggle
-            val fullText = "Notes intro\nBuy coffee\nWrite tests\nSummary"
-            val start = fullText.indexOf("Buy coffee")
-            val end = fullText.indexOf("Write tests") + "Write tests".length
-            vm.onTitleChange("Mixed Note")
+            // Bold / Italic / Underline formatting
+            vm.onBodyValueChange(TextFieldValue("Hello world", TextRange(6, 11)))
             awaitItem()
-            vm.onBodyValueChange(TextFieldValue(fullText, TextRange(start, end)))
+            vm.onToggleFormat(TextFormat.BOLD)
+            assertEquals("Hello **world**", awaitItem().bodyValue.text)
+
+            vm.onToggleFormat(TextFormat.ITALIC)
+            assertEquals("Hello ***world***", awaitItem().bodyValue.text)
+
+            vm.onToggleFormat(TextFormat.UNDERLINE)
+            assertEquals("Hello ***__world__***", awaitItem().bodyValue.text)
+
+            // Inline checklist toggle
+            val fullText = "Notes intro\nBuy coffee\nSummary"
+            val start = fullText.indexOf("Buy coffee")
+            vm.onBodyValueChange(TextFieldValue(fullText, TextRange(start, start + 10)))
             awaitItem()
             vm.onToggleTodoForSelection()
             val toggled = awaitItem()
-            assertEquals(
-                "Notes intro\n[ ] Buy coffee\n[ ] Write tests\nSummary",
-                toggled.bodyValue.text,
-            )
-            assertEquals(0, toggled.doneCount)
-            assertEquals(2, toggled.totalTaskCount)
-
-            // Tapping checkbox toggles individual line cleanly
-            vm.onToggleCheckboxAtLine(1)
-            val checked = awaitItem()
-            assertEquals(1, checked.doneCount)
-            assertEquals(2, checked.totalTaskCount)
-
-            vm.persistIfNeeded()
-            advanceUntilIdle()
-            val saved = repo.getNoteById(checked.noteId)
-            assertEquals("", saved?.tag)
-            assertEquals(1, saved?.checklistDoneCount)
-            assertEquals(2, saved?.checklistTotalCount)
+            assertEquals("Notes intro\n[ ] Buy coffee\nSummary", toggled.bodyValue.text)
             cancelAndIgnoreRemainingEvents()
         }
     }

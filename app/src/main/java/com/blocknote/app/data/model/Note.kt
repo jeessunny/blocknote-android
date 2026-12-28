@@ -34,6 +34,20 @@ data class Note(
     val normalizedTag: String get() = normalizeTag(tag)
     val hasTag: Boolean get() = normalizedTag.isNotEmpty()
 
+    /**
+     * Automatically determines whether this note should span the full width of the Home grid
+     * based on content length instead of requiring a manual toggle in the editor.
+     */
+    val autoFullWidth: Boolean
+        get() {
+            val cleanedBody = effectiveBody.trim()
+            val lineCount = if (cleanedBody.isEmpty()) 0 else cleanedBody.count { it == '\n' } + 1
+            return cleanedBody.length >= 110 ||
+                wordCount >= 22 ||
+                lineCount >= 5 ||
+                title.trim().length >= 34
+        }
+
     companion object {
         fun normalizeTag(raw: String): String =
             raw.trim().removePrefix("#").trim().uppercase()

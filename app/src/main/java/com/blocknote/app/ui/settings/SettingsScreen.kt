@@ -21,14 +21,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.RestartAlt
@@ -50,13 +48,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.blocknote.app.BuildConfig
 import com.blocknote.app.data.model.LayoutMode
-import com.blocknote.app.data.model.NoteColor
 import com.blocknote.app.data.model.ThemeMode
 import com.blocknote.app.ui.components.BrutalBadge
 import com.blocknote.app.ui.components.BrutalButton
@@ -77,8 +73,8 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
     onDefaultLayoutChange: (LayoutMode) -> Unit,
-    onDefaultColorChange: (NoteColor) -> Unit,
     onConfirmBeforeDeleteChange: (Boolean) -> Unit,
+    onAutoPurgeTrashChange: (Boolean) -> Unit,
     onAddTag: (String) -> Unit,
     onDeleteTag: (String) -> Unit,
     onBuildBackupJson: suspend () -> String,
@@ -188,7 +184,7 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            // Appearance card (no top-right sub-heading badge)
+            // Appearance card
             SettingsSectionCard(title = "Appearance") {
                 Text(
                     text = "Color Mode",
@@ -210,7 +206,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Defaults card (no top-right sub-heading badge)
+            // Defaults card
             SettingsSectionCard(title = "Defaults") {
                 Text(
                     text = "Home Layout",
@@ -228,55 +224,6 @@ fun SettingsScreen(
                             onClick = { onDefaultLayoutChange(mode) },
                             modifier = Modifier.weight(1f),
                         )
-                    }
-                }
-
-                HorizontalDivider(thickness = 1.dp, color = palette.outlineVariant)
-
-                Text(
-                    text = "Default Note Color",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = palette.onSurface,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    NoteColor.entries.forEach { color ->
-                        val selected = uiState.settings.defaultNoteColor == color
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.clickable { onDefaultColorChange(color) },
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(palette.noteBackground(color), CircleShape)
-                                    .border(
-                                        width = if (selected) 3.dp else 1.5.dp,
-                                        color = palette.outline,
-                                        shape = CircleShape,
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (selected) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Check,
-                                        contentDescription = "${color.label} selected",
-                                        tint = palette.noteContent(color),
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                            Text(
-                                text = color.label.uppercase(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.onSurfaceVariant,
-                            )
-                        }
                     }
                 }
 
@@ -316,9 +263,46 @@ fun SettingsScreen(
                         ),
                     )
                 }
+
+                HorizontalDivider(thickness = 1.dp, color = palette.outlineVariant)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp),
+                    ) {
+                        Text(
+                            text = "Auto-purge Trash",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = palette.onSurface,
+                        )
+                        Text(
+                            text = "Automatically delete Trash items older than 30 days.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = uiState.settings.autoPurgeTrash,
+                        onCheckedChange = onAutoPurgeTrashChange,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = palette.noteWhite,
+                            checkedTrackColor = palette.primaryContainer,
+                            checkedBorderColor = palette.outline,
+                            uncheckedThumbColor = palette.onSurface,
+                            uncheckedTrackColor = palette.surfaceSubtle,
+                            uncheckedBorderColor = palette.outline,
+                        ),
+                    )
+                }
             }
 
-            // Tags management — ALL tags including pre-built WORK, LIST, IDEAS are deletable!
+            // Tags management — ALL tags including pre-built WORK, LIST, IDEAS are deletable
             SettingsSectionCard(title = "Tags") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

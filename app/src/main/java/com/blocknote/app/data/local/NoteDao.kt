@@ -41,6 +41,9 @@ interface NoteDao {
     @Query("UPDATE notes SET isPinned = :pinned, updatedAt = :updatedAt WHERE id = :id")
     suspend fun setPinned(id: String, pinned: Boolean, updatedAt: Long)
 
+    @Query("UPDATE notes SET colorKey = :colorKey, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun setColor(id: String, colorKey: String, updatedAt: Long)
+
     @Query("UPDATE notes SET isArchived = :archived, isPinned = CASE WHEN :archived = 1 THEN 0 ELSE isPinned END, isTrashed = 0, trashedAt = NULL, updatedAt = :updatedAt WHERE id = :id")
     suspend fun setArchived(id: String, archived: Boolean, updatedAt: Long)
 
@@ -55,6 +58,9 @@ interface NoteDao {
 
     @Query("DELETE FROM notes WHERE isTrashed = 1")
     suspend fun emptyTrash()
+
+    @Query("DELETE FROM notes WHERE isTrashed = 1 AND COALESCE(trashedAt, updatedAt) < :cutoffMs")
+    suspend fun purgeOldTrash(cutoffMs: Long): Int
 
     @Query("DELETE FROM notes")
     suspend fun clearAllNotes()

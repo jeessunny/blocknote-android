@@ -1,6 +1,26 @@
 package com.blocknote.app.util
 
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import com.blocknote.app.data.model.ChecklistItem
+
+enum class TextFormat(val marker: String, val label: String) {
+    BOLD("**", "Bold"),
+    ITALIC("*", "Italic"),
+    UNDERLINE("__", "Underline"),
+}
+
+data class InlineFormatSpan(
+    val format: TextFormat,
+    val start: Int,
+    val end: Int,
+    val contentStart: Int,
+    val contentEnd: Int,
+)
 
 sealed interface NoteBlock {
     data class TextLine(val text: String, val lineIndex: Int) : NoteBlock
@@ -101,9 +121,6 @@ object NoteBodyParser {
 
     /**
      * Toggles to-do checkboxes on the line(s) covered by [selectionStart]..[selectionEnd].
-     * - If all non-empty selected lines are already tasks, converts them back to plain text.
-     * - Otherwise converts every non-empty selected line that isn't a task into `[ ] <line>`.
-     * - If the cursor is on a single empty line, turns that line into `[ ] `.
      */
     fun toggleTaskLinesForSelection(
         text: String,
@@ -114,7 +131,6 @@ object NoteBodyParser {
         val rawMax = maxOf(selectionStart, selectionEnd).coerceIn(0, text.length)
         val lines = text.split('\n').toMutableList()
 
-        // Map line index -> start char offset
         val lineStarts = IntArray(lines.size)
         var cursor = 0
         for (i in lines.indices) {
@@ -123,7 +139,6 @@ object NoteBodyParser {
         }
 
         val startLine = findLineIndexForOffset(lineStarts, lines, rawMin)
-        // If selection ends exactly at the start of a new line (and isn't collapsed), exclude that trailing line
         val effectiveEnd = if (rawMax > rawMin && rawMax > 0 && text[rawMax - 1] == '\n') {
             rawMax - 1
         } else rawMax
@@ -183,6 +198,255 @@ object NoteBodyParser {
         val nowChecked = !isCheckedLine(line)
         lines[lineIndex] = (if (nowChecked) CHECKED_PREFIX else UNCHECKED_PREFIX) + content
         return lines.joinToString("\n")
+    }
+
+    /**
+     * Toggles inline **bold**, *italic*, or __underline__ around [selectionStart]..[selectionEnd].
+     * - If selection is already wrapped (either including markers or directly inside markers), unwraps it.
+     * - If selection is non-empty and unwrapped, wraps it and keeps inner text selected.
+     * - If selection is collapsed, inserts paired markers and puts cursor between them.
+     */
+    fun toggleFormatForSelection(
+        text: String,
+        selectionStart: Int,
+        selectionEnd: Int,
+        format: TextFormat,
+    ): ToggleTaskResult {
+        val start = minOf(selectionStart, selectionEnd).coerceIn(0, text.length)
+        val end = maxOf(selectionStart, selectionEnd).coerceIn(0, text.length)
+        val marker = format.marker
+        val mLen = marker.length
+
+        // Check if markers sit directly OUTSIDE the selection
+        val hasOuterMarkers = start >= mLen &&
+            end + mLen <= text.length &&
+            text.substring(start - mLen, start) == marker &&
+            text.substring(end, end + mLen) == marker &&
+            !(format == TextFormat.ITALIC && isDoubleStarBoundary(text, start - mLen, end))
+
+        if (hasOuterMarkers) {
+            val newText = text.removeRange(end, end + mLen).removeRange(start - mLen, start)
+            return ToggleTaskResult(
+                text = newText,
+                selectionStart = start - mLen,
+                selectionEnd = end - mLen,
+            )
+        }
+
+        val selected = text.substring(start, end)
+        // Check if selection itself starts and ends with the exact marker
+        if (selected.length >= mLen * 2 &&
+            selected.startsWith(marker) &&
+            selected.endsWith(marker) &&
+            !(format == TextFormat.ITALIC && selected.startsWith("**") && selected.endsWith("**") && selected.length >= 4 && !selected.startsWith("***"))
+        ) {
+            val inner = selected.substring(mLen, selected.length - mLen)
+            val newText = text.replaceRange(start, end, inner)
+            return ToggleTaskResult(
+                text = newText,
+                selectionStart = start,
+                selectionEnd = start + inner.length,
+            )
+        }
+
+        // If collapsed cursor sits inside a bold/italic/underline pair, insert pair and center cursor
+        val wrapped = "$marker$selected$marker"
+        val newText = text.replaceRange(start, end, wrapped)
+        return ToggleTaskResult(
+            text = newText,
+            selectionStart = start + mLen,
+            selectionEnd = end + mLen,
+        )
+    }
+
+    private fun isDoubleStarBoundary(text: String, openStarStart: Int, closeStarStart: Int): Boolean {
+        val leftIsDouble = openStarStart > 0 && text[openStarStart - 1] == '*'
+        val rightIsDouble = closeStarStart + 2 < text.length && text[closeStarStart + 2] == '*'
+        // Allow * inside ***bold+italic***, only reject matching the stars of **bold**
+        val leftIsTriple = leftIsDouble && openStarStart >= 2 && text[openStarStart - 2] == '*'
+        val rightIsTriple = rightIsDouble && closeStarStart + 3 < text.length && text[closeStarStart + 3] == '*'
+        return (leftIsDouble && !leftIsTriple) || (rightIsDouble && !rightIsTriple)
+    }
+
+    /**
+     * Finds all inline formatting spans (**bold**, *italic*, __underline__) within a text string.
+     * Supports independent and nested combinations (e.g., ***bold italic*** or **__bold underline__**).
+     */
+    fun findFormatSpans(text: String): List<InlineFormatSpan> {
+        if (text.length < 3) return emptyList()
+        val spans = mutableListOf<InlineFormatSpan>()
+        val len = text.length
+
+        // 1. Find **bold** spans (skipping triple-star open handled cleanly as bold + italic)
+        findPairs(text, "**", singleOnly = false) { s, e ->
+            spans.add(InlineFormatSpan(TextFormat.BOLD, s, e, s + 2, e - 2))
+        }
+
+        // 2. Find __underline__ spans
+        findPairs(text, "__", singleOnly = false) { s, e ->
+            spans.add(InlineFormatSpan(TextFormat.UNDERLINE, s, e, s + 2, e - 2))
+        }
+
+        // 3. Find *italic* spans (single * that is not part of a ** pair, or outer star of ***)
+        var i = 0
+        while (i < len) {
+            val ch = text[i]
+            if (ch == '*') {
+                val starRunEnd = runEnd(text, i, '*')
+                val runLen = starRunEnd - i
+                if (runLen == 1 || runLen == 3) {
+                    val openIdx = if (runLen == 3) i else i
+                    var j = starRunEnd
+                    while (j < len) {
+                        if (text[j] == '*') {
+                            val closeRunEnd = runEnd(text, j, '*')
+                            val closeLen = closeRunEnd - j
+                            if ((closeLen == 1 || closeLen == 3) && j > openIdx + 1) {
+                                val closeIdx = if (closeLen == 3) closeRunEnd - 1 else j
+                                val content = text.substring(openIdx + 1, closeIdx)
+                                if (content.isNotEmpty() && !content.contains('\n')) {
+                                    spans.add(
+                                        InlineFormatSpan(
+                                            format = TextFormat.ITALIC,
+                                            start = openIdx,
+                                            end = closeIdx + 1,
+                                            contentStart = openIdx + 1,
+                                            contentEnd = closeIdx,
+                                        )
+                                    )
+                                    i = closeIdx + 1
+                                    break
+                                }
+                            }
+                            j = closeRunEnd
+                        } else if (text[j] == '\n') {
+                            j = len
+                        } else {
+                            j++
+                        }
+                    }
+                    if (j >= len) {
+                        i = starRunEnd
+                    }
+                } else {
+                    i = starRunEnd
+                }
+            } else {
+                i++
+            }
+        }
+
+        return spans
+    }
+
+    private fun runEnd(text: String, start: Int, ch: Char): Int {
+        var idx = start
+        while (idx < text.length && text[idx] == ch) idx++
+        return idx
+    }
+
+    private fun findPairs(
+        text: String,
+        marker: String,
+        singleOnly: Boolean,
+        onFound: (start: Int, endExclusive: Int) -> Unit,
+    ) {
+        val mLen = marker.length
+        var i = 0
+        while (i <= text.length - mLen) {
+            val openIdx = text.indexOf(marker, i)
+            if (openIdx == -1) break
+            val nextNewline = text.indexOf('\n', openIdx + mLen)
+            val closeIdx = text.indexOf(marker, openIdx + mLen)
+            if (closeIdx == -1) break
+            if (nextNewline != -1 && closeIdx > nextNewline) {
+                i = nextNewline + 1
+                continue
+            }
+            if (closeIdx > openIdx + mLen) {
+                val content = text.substring(openIdx + mLen, closeIdx)
+                if (content.isNotEmpty() && !singleOnly) {
+                    onFound(openIdx, closeIdx + mLen)
+                    i = closeIdx + mLen
+                    continue
+                }
+            }
+            i = openIdx + mLen
+        }
+    }
+
+    /**
+     * Returns an [AnnotatedString] with inline **bold**, *italic*, and __underline__ rendered cleanly
+     * and raw markers removed (for NoteCard previews).
+     */
+    fun buildFormattedPreview(raw: String): AnnotatedString {
+        if (raw.isEmpty()) return AnnotatedString("")
+        val spans = findFormatSpans(raw)
+        if (spans.isEmpty()) return AnnotatedString(raw)
+
+        val isMarker = BooleanArray(raw.length)
+        val isBold = BooleanArray(raw.length)
+        val isItalic = BooleanArray(raw.length)
+        val isUnderline = BooleanArray(raw.length)
+
+        for (span in spans) {
+            val mLen = span.format.marker.length
+            for (k in span.start until (span.start + mLen).coerceAtMost(raw.length)) {
+                isMarker[k] = true
+            }
+            for (k in (span.end - mLen).coerceAtLeast(0) until span.end.coerceAtMost(raw.length)) {
+                isMarker[k] = true
+            }
+            for (k in span.contentStart until span.contentEnd.coerceAtMost(raw.length)) {
+                when (span.format) {
+                    TextFormat.BOLD -> isBold[k] = true
+                    TextFormat.ITALIC -> isItalic[k] = true
+                    TextFormat.UNDERLINE -> isUnderline[k] = true
+                }
+            }
+        }
+
+        return buildAnnotatedString {
+            for (idx in raw.indices) {
+                if (isMarker[idx]) continue
+                val startOut = length
+                append(raw[idx])
+                if (isBold[idx] || isItalic[idx] || isUnderline[idx]) {
+                    addStyle(
+                        style = SpanStyle(
+                            fontWeight = if (isBold[idx]) FontWeight.Bold else null,
+                            fontStyle = if (isItalic[idx]) FontStyle.Italic else null,
+                            textDecoration = if (isUnderline[idx]) TextDecoration.Underline else null,
+                        ),
+                        start = startOut,
+                        end = startOut + 1,
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Strips inline formatting markers (** * __) for clean word counting and plain-text search.
+     */
+    fun stripFormatMarkers(raw: String): String {
+        val spans = findFormatSpans(raw)
+        if (spans.isEmpty()) return raw
+        val isMarker = BooleanArray(raw.length)
+        for (span in spans) {
+            val mLen = span.format.marker.length
+            for (k in span.start until (span.start + mLen).coerceAtMost(raw.length)) {
+                isMarker[k] = true
+            }
+            for (k in (span.end - mLen).coerceAtLeast(0) until span.end.coerceAtMost(raw.length)) {
+                isMarker[k] = true
+            }
+        }
+        return buildString(raw.length) {
+            for (idx in raw.indices) {
+                if (!isMarker[idx]) append(raw[idx])
+            }
+        }
     }
 
     /**

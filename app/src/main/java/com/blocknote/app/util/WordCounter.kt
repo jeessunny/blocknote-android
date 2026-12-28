@@ -9,7 +9,9 @@ object WordCounter {
         val mergedBody = NoteBodyParser.mergeLegacyChecklist(body, checklist)
         val cleanedBody = mergedBody
             .split('\n')
-            .joinToString(" ") { line -> NoteBodyParser.stripTaskPrefix(line) }
+            .joinToString(" ") { line ->
+                NoteBodyParser.stripFormatMarkers(NoteBodyParser.stripTaskPrefix(line))
+            }
             .trim()
         val text = cleanedBody.ifEmpty { title.trim() }
         if (text.isEmpty()) return 0

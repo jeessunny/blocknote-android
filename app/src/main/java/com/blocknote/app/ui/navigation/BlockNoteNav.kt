@@ -76,6 +76,35 @@ fun BlockNoteNavHost(container: AppContainer) {
                 onSelectFilter = vm::onSelectFilter,
                 onResetFilters = vm::onResetFilters,
                 onToggleLayout = vm::onToggleLayoutMode,
+                onSortOrderChange = vm::onSortOrderChange,
+                onTogglePin = vm::onTogglePin,
+                onChangeColor = vm::onChangeColor,
+                onArchiveNote = { note ->
+                    vm.onArchiveNote(note)
+                    scope.launch {
+                        val res = homeSnackbar.showSnackbar(
+                            message = "Moved to Archive",
+                            actionLabel = "Undo",
+                            duration = SnackbarDuration.Short,
+                        )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            vm.onUnarchiveNote(note.id)
+                        }
+                    }
+                },
+                onTrashNote = { note ->
+                    vm.onTrashNote(note)
+                    scope.launch {
+                        val res = homeSnackbar.showSnackbar(
+                            message = "Moved to Trash",
+                            actionLabel = "Undo",
+                            duration = SnackbarDuration.Short,
+                        )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            vm.onRestoreFromTrash(note.id)
+                        }
+                    }
+                },
                 onOpenNewNote = { navController.navigate(Routes.editorFor(null)) },
                 onOpenNote = { id -> navController.navigate(Routes.editorFor(id)) },
                 onOpenArchive = { navController.navigate(Routes.ARCHIVE) },
@@ -108,7 +137,7 @@ fun BlockNoteNavHost(container: AppContainer) {
                 onTagToggle = vm::onTagToggle,
                 onAddCustomTag = vm::onAddCustomTag,
                 onTogglePin = vm::onTogglePin,
-                onToggleFullWidth = vm::onToggleFullWidth,
+                onToggleFormat = vm::onToggleFormat,
                 onToggleTodoForSelection = vm::onToggleTodoForSelection,
                 onToggleCheckboxAtLine = vm::onToggleCheckboxAtLine,
                 onSaveNow = { onDone -> vm.saveNow(onDone) },
@@ -242,8 +271,8 @@ fun BlockNoteNavHost(container: AppContainer) {
                 onBack = { navController.popBackStack() },
                 onThemeModeChange = vm::onThemeModeChange,
                 onDefaultLayoutChange = vm::onDefaultLayoutChange,
-                onDefaultColorChange = vm::onDefaultColorChange,
                 onConfirmBeforeDeleteChange = vm::onConfirmBeforeDeleteChange,
+                onAutoPurgeTrashChange = vm::onAutoPurgeTrashChange,
                 onAddTag = vm::onAddTag,
                 onDeleteTag = vm::onDeleteTag,
                 onBuildBackupJson = vm::buildBackupJson,

@@ -10,6 +10,7 @@ import com.blocknote.app.data.model.NoteColor
 import com.blocknote.app.data.prefs.SettingsDataSource
 import com.blocknote.app.data.repository.NotesDataSource
 import com.blocknote.app.util.NoteBodyParser
+import com.blocknote.app.util.TextFormat
 import com.blocknote.app.util.WordCounter
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -17,7 +18,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -33,7 +33,6 @@ data class EditorUiState(
     val isPinned: Boolean = false,
     val isArchived: Boolean = false,
     val isTrashed: Boolean = false,
-    val isFullWidth: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val availableTags: List<String> = emptyList(),
@@ -62,6 +61,7 @@ class EditorViewModel(
     private val noteIdArg: String?,
     private val notesRepo: NotesDataSource,
     private val settingsRepo: SettingsDataSource,
+    private val randomColorProvider: () -> NoteColor = { NoteColor.entries.random() },
 ) : ViewModel() {
 
     private val localState = MutableStateFlow(EditorUiState())
@@ -99,13 +99,12 @@ class EditorViewModel(
         hasInitialized = true
         viewModelScope.launch {
             if (noteIdArg.isNullOrBlank()) {
-                val defaults = settingsRepo.settings.first()
                 val now = System.currentTimeMillis()
                 localState.value = EditorUiState(
                     noteId = UUID.randomUUID().toString(),
                     isNewNote = true,
-                    color = defaults.defaultNoteColor,
-                    tag = "", // No automatic tag on new notes!
+                    color = randomColorProvider(),
+                    tag = "",
                     createdAt = now,
                     updatedAt = now,
                     isLoaded = true,
@@ -128,19 +127,17 @@ class EditorViewModel(
                         isPinned = existing.isPinned,
                         isArchived = existing.isArchived,
                         isTrashed = existing.isTrashed,
-                        isFullWidth = existing.isFullWidth,
                         createdAt = existing.createdAt,
                         updatedAt = existing.updatedAt,
                         isLoaded = true,
                         saveStatusText = "Saved",
                     )
                 } else {
-                    val defaults = settingsRepo.settings.first()
                     val now = System.currentTimeMillis()
                     localState.value = EditorUiState(
                         noteId = UUID.randomUUID().toString(),
                         isNewNote = true,
-                        color = defaults.defaultNoteColor,
+                        color = randomColorProvider(),
                         tag = "",
                         createdAt = now,
                         updatedAt = now,
@@ -189,7 +186,6 @@ class EditorViewModel(
         if (localState.value.isTrashed) return
         val normalized = Note.normalizeTag(rawTag)
         localState.update { current ->
-            // Tapping the currently active tag clears it back to untagged ("")
             val nextTag = if (current.tag.equals(normalized, ignoreCase = true)) "" else normalized
             current.copy(tag = nextTag, isDirty = true, saveStatusText = "Unsaved")
         }
@@ -213,9 +209,27 @@ class EditorViewModel(
         scheduleAutosave()
     }
 
-    fun onToggleFullWidth() {
+    /**
+     * Toggles inline **bold**, *italic*, or __underline__ on the current selection.
+     */
+    fun onToggleFormat(format: TextFormat) {
         if (localState.value.isTrashed) return
-        localState.update { it.copy(isFullWidth = !it.isFullWidth, isDirty = true, saveStatusText = "Unsaved") }
+        localState.update { current ->
+            val result = NoteBodyParser.toggleFormatForSelection(
+                text = current.bodyValue.text,
+                selectionStart = current.bodyValue.selection.start,
+                selectionEnd = current.bodyValue.selection.end,
+                format = format,
+            )
+            current.copy(
+                bodyValue = current.bodyValue.copy(
+                    text = result.text,
+                    selection = TextRange(result.selectionStart, result.selectionEnd),
+                ),
+                isDirty = true,
+                saveStatusText = "Unsaved",
+            )
+        }
         scheduleAutosave()
     }
 
@@ -342,7 +356,6 @@ class EditorViewModel(
             isPinned = state.isPinned,
             isArchived = state.isArchived,
             isTrashed = state.isTrashed,
-            isFullWidth = state.isFullWidth,
             createdAt = state.createdAt,
             updatedAt = now,
             trashedAt = if (state.isTrashed) now else null,

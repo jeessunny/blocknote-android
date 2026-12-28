@@ -149,7 +149,11 @@ fun TrashScreen(
                             modifier = Modifier.size(20.dp),
                         )
                         Text(
-                            text = "Notes in Trash can be restored anytime or permanently removed.",
+                            text = if (uiState.autoPurgeTrash) {
+                                "Auto-purge is on: notes in Trash older than 30 days are permanently deleted."
+                            } else {
+                                "Notes in Trash can be restored anytime or permanently removed."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = palette.onErrorContainer,
                         )

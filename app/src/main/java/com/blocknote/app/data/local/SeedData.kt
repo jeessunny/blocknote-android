@@ -12,20 +12,21 @@ object SeedData {
      */
     fun buildInitialNotes(now: Long = System.currentTimeMillis()): List<Note> {
         val body = buildString {
-            appendLine("Tap the orange icon at the top left to open the sidebar for Archive and Trash.")
+            appendLine("Tap the **orange icon** at the top left to open the sidebar for Archive, Trash, and Settings.")
+            appendLine("Use the **Sort** button at the top right to sort by updated date, created date, or A–Z.")
             appendLine()
-            appendLine("Mix normal text and to-do items in the same note:")
-            appendLine("Select any line (or place your cursor on it) and tap the checklist icon at the bottom bar.")
+            appendLine("Format text right inside any note: **bold**, *italic*, and __underline__ using the bottom toolbar.")
+            appendLine("Mix normal text and to-do items by selecting any line and tapping the checklist icon.")
             appendLine()
             appendLine("[x] Open this welcome guide")
-            appendLine("[ ] Select this line and tap the checklist icon to turn it back to text")
-            appendLine("[ ] Tap the square width icon next to it to switch half vs full-width card on Home")
+            appendLine("[ ] **Long-press** any card on Home for quick Pin, Color, Archive, or Trash actions")
+            appendLine("[ ] Create a new note — it picks a fresh random color automatically")
             appendLine()
             appendLine("Tips:")
+            appendLine("• Cards resize between half-width and full-width automatically based on note length")
             appendLine("• Assign any tag in the editor (or leave a note untagged)")
-            appendLine("• Search notes or type #tag in the search bar")
-            appendLine("• Manage or delete any tag in Settings (top-right gear icon)")
-            append("• Export or import JSON backups offline from Settings")
+            appendLine("• Manage tags, theme, and 30-day Trash auto-purge in Settings")
+            append("• Export or import offline JSON backups from Settings")
         }
         val title = "Welcome to BLOCKNOTE"
         return listOf(
@@ -36,7 +37,6 @@ object SeedData {
                 tag = "",
                 color = NoteColor.BUTTER,
                 isPinned = true,
-                isFullWidth = true,
                 wordCount = WordCounter.countWords(title, body),
                 createdAt = now,
                 updatedAt = now,

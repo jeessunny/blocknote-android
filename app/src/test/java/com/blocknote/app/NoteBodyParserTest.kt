@@ -3,6 +3,8 @@ package com.blocknote.app
 import com.blocknote.app.data.model.ChecklistItem
 import com.blocknote.app.util.NoteBlock
 import com.blocknote.app.util.NoteBodyParser
+import com.blocknote.app.util.TextFormat
+import com.blocknote.app.util.WordCounter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -21,7 +23,6 @@ class NoteBodyParserTest {
             converted.text,
         )
 
-        // Toggling the same selection again turns only those lines back to plain text
         val reverted = NoteBodyParser.toggleTaskLinesForSelection(
             converted.text,
             converted.selectionStart,
@@ -55,6 +56,36 @@ class NoteBodyParserTest {
         assertTrue((blocks[1] as NoteBlock.TaskLine).checked)
         assertFalse((blocks[2] as NoteBlock.TaskLine).checked)
         assertEquals(1 to 2, NoteBodyParser.countTasks(body))
+    }
+
+    @Test
+    fun togglesBoldItalicAndUnderlineFormatting() {
+        val base = "Hello world"
+        val wStart = base.indexOf("world")
+        val wEnd = wStart + 5
+
+        val bold = NoteBodyParser.toggleFormatForSelection(base, wStart, wEnd, TextFormat.BOLD)
+        assertEquals("Hello **world**", bold.text)
+        val unbold = NoteBodyParser.toggleFormatForSelection(bold.text, bold.selectionStart, bold.selectionEnd, TextFormat.BOLD)
+        assertEquals(base, unbold.text)
+
+        val italic = NoteBodyParser.toggleFormatForSelection(base, wStart, wEnd, TextFormat.ITALIC)
+        assertEquals("Hello *world*", italic.text)
+        val unitalic = NoteBodyParser.toggleFormatForSelection(italic.text, italic.selectionStart, italic.selectionEnd, TextFormat.ITALIC)
+        assertEquals(base, unitalic.text)
+
+        val underline = NoteBodyParser.toggleFormatForSelection(base, wStart, wEnd, TextFormat.UNDERLINE)
+        assertEquals("Hello __world__", underline.text)
+        val ununderline = NoteBodyParser.toggleFormatForSelection(underline.text, underline.selectionStart, underline.selectionEnd, TextFormat.UNDERLINE)
+        assertEquals(base, ununderline.text)
+    }
+
+    @Test
+    fun stripsMarkersInPreviewAndWordCount() {
+        val formatted = "A **bold**, *italic*, and __underlined__ note."
+        assertEquals("A bold, italic, and underlined note.", NoteBodyParser.stripFormatMarkers(formatted))
+        assertEquals("A bold, italic, and underlined note.", NoteBodyParser.buildFormattedPreview(formatted).text)
+        assertEquals(6, WordCounter.countWords("Title", formatted))
     }
 
     @Test

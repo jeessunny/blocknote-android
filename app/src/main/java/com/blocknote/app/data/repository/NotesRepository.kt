@@ -6,6 +6,7 @@ import com.blocknote.app.data.local.NoteEntity
 import com.blocknote.app.data.local.SeedData
 import com.blocknote.app.data.model.BackupPayload
 import com.blocknote.app.data.model.Note
+import com.blocknote.app.data.model.NoteColor
 import com.blocknote.app.data.prefs.SettingsDataSource
 import com.blocknote.app.util.NoteBodyParser
 import com.blocknote.app.util.WordCounter
@@ -14,6 +15,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+
+const val TRASH_RETENTION_DAYS = 30L
+const val TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 24L * 60L * 60L * 1000L
 
 interface NotesDataSource {
     fun observeActiveNotes(): Flow<List<Note>>
@@ -26,11 +30,13 @@ interface NotesDataSource {
     suspend fun getNoteById(id: String): Note?
     suspend fun saveNote(note: Note)
     suspend fun setPinned(id: String, pinned: Boolean)
+    suspend fun setColor(id: String, color: NoteColor)
     suspend fun setArchived(id: String, archived: Boolean)
     suspend fun moveToTrash(id: String)
     suspend fun restoreFromTrash(id: String)
     suspend fun deleteNoteForever(id: String)
     suspend fun emptyTrash()
+    suspend fun purgeOldTrashIfEnabled(nowMs: Long = System.currentTimeMillis()): Int
     suspend fun addTag(rawTag: String): String?
     suspend fun deleteTag(tag: String)
     suspend fun exportBackupJson(): String
@@ -113,6 +119,10 @@ class NotesRepository(
         dao.setPinned(id, pinned, System.currentTimeMillis())
     }
 
+    override suspend fun setColor(id: String, color: NoteColor) {
+        dao.setColor(id, color.key, System.currentTimeMillis())
+    }
+
     override suspend fun setArchived(id: String, archived: Boolean) {
         dao.setArchived(id, archived, System.currentTimeMillis())
     }
@@ -131,6 +141,12 @@ class NotesRepository(
 
     override suspend fun emptyTrash() {
         dao.emptyTrash()
+    }
+
+    override suspend fun purgeOldTrashIfEnabled(nowMs: Long): Int {
+        val enabled = settings.settings.first().autoPurgeTrash
+        if (!enabled) return 0
+        return dao.purgeOldTrash(nowMs - TRASH_RETENTION_MS)
     }
 
     override suspend fun addTag(rawTag: String): String? {

@@ -5,7 +5,6 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.blocknote.app.data.model.AppSettings
 import com.blocknote.app.data.model.LayoutMode
-import com.blocknote.app.data.model.NoteColor
 import com.blocknote.app.data.model.ThemeMode
 import com.blocknote.app.data.prefs.SettingsDataSource
 import com.blocknote.app.data.repository.NotesDataSource
@@ -61,12 +60,20 @@ class SettingsViewModel(
         viewModelScope.launch { settingsRepo.setDefaultLayout(layout) }
     }
 
-    fun onDefaultColorChange(color: NoteColor) {
-        viewModelScope.launch { settingsRepo.setDefaultNoteColor(color) }
-    }
-
     fun onConfirmBeforeDeleteChange(enabled: Boolean) {
         viewModelScope.launch { settingsRepo.setConfirmBeforeDelete(enabled) }
+    }
+
+    fun onAutoPurgeTrashChange(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setAutoPurgeTrash(enabled)
+            if (enabled) {
+                val purged = notesRepo.purgeOldTrashIfEnabled()
+                if (purged > 0) {
+                    statusMessage.value = "Purged $purged old item${if (purged == 1) "" else "s"} from Trash"
+                }
+            }
+        }
     }
 
     fun onAddTag(raw: String) {

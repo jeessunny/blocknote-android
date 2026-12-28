@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 data class TrashUiState(
     val notes: List<Note> = emptyList(),
     val confirmBeforeDelete: Boolean = true,
+    val autoPurgeTrash: Boolean = false,
     val isLoaded: Boolean = false,
 )
 
@@ -23,6 +24,12 @@ class TrashViewModel(
     private val settingsRepo: SettingsDataSource,
 ) : ViewModel() {
 
+    init {
+        viewModelScope.launch {
+            notesRepo.purgeOldTrashIfEnabled()
+        }
+    }
+
     val uiState: StateFlow<TrashUiState> = combine(
         notesRepo.observeTrashedNotes(),
         settingsRepo.settings,
@@ -30,6 +37,7 @@ class TrashViewModel(
         TrashUiState(
             notes = notes,
             confirmBeforeDelete = settings.confirmBeforeDelete,
+            autoPurgeTrash = settings.autoPurgeTrash,
             isLoaded = true,
         )
     }.stateIn(

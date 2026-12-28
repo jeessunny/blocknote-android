@@ -28,6 +28,7 @@ class BlockNoteApp : Application() {
         container = AppContainer(this)
         appScope.launch {
             container.notes.ensureSeeded()
+            container.notes.purgeOldTrashIfEnabled()
         }
     }
 }

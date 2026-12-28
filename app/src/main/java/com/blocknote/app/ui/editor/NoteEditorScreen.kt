@@ -34,11 +34,13 @@ import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.FormatBold
+import androidx.compose.material.icons.outlined.FormatItalic
+import androidx.compose.material.icons.outlined.FormatUnderlined
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.Unarchive
-import androidx.compose.material.icons.outlined.WidthFull
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +63,8 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
@@ -80,53 +84,131 @@ import com.blocknote.app.ui.components.BrutalSurface
 import com.blocknote.app.ui.theme.BlockNoteThemeTokens
 import com.blocknote.app.ui.theme.SourceCodePro
 import com.blocknote.app.util.NoteBodyParser
+import com.blocknote.app.util.TextFormat
 import com.blocknote.app.util.TimeFormatter
 import kotlin.math.roundToInt
 
 /**
- * Keeps character offsets 1:1 with the raw note text so native Android text selection handles
- * work seamlessly across both normal text and inline to-do items.
- * Visually hides `[ ] ` / `[x] ` prefixes (reserved width for clickable checkbox overlay)
- * and strikes through completed task lines.
+ * Renders both inline task prefixes (`[ ] ` / `[x] `) and inline formatting (`**bold**`, `*italic*`,
+ * `__underline__`) while stripping formatting markers completely via an exact [OffsetMapping] so
+ * cursor placement, selection handles, and checkbox overlays stay crisp and accurate.
  */
-private class InlineTaskVisualTransformation(
+private class RichTaskVisualTransformation(
     private val contentColor: Color,
     private val monoFamily: FontFamily,
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val raw = text.text
-        val annotated = buildAnnotatedString {
-            append(raw)
-            val lines = raw.split('\n')
-            var offset = 0
-            for (line in lines) {
-                val pLen = NoteBodyParser.taskPrefixLength(line)
-                if (pLen > 0) {
-                    // Reserve crisp space (~24dp) for the interactive checkbox overlay
+        val len = raw.length
+        if (len == 0) return TransformedText(text, OffsetMapping.Identity)
+
+        val formatSpans = NoteBodyParser.findFormatSpans(raw)
+        val isFormatMarker = BooleanArray(len)
+        val isBold = BooleanArray(len)
+        val isItalic = BooleanArray(len)
+        val isUnderline = BooleanArray(len)
+
+        for (span in formatSpans) {
+            val mLen = span.format.marker.length
+            for (k in span.start until (span.start + mLen).coerceAtMost(len)) {
+                isFormatMarker[k] = true
+            }
+            for (k in (span.end - mLen).coerceAtLeast(0) until span.end.coerceAtMost(len)) {
+                isFormatMarker[k] = true
+            }
+            for (k in span.contentStart until span.contentEnd.coerceAtMost(len)) {
+                when (span.format) {
+                    TextFormat.BOLD -> isBold[k] = true
+                    TextFormat.ITALIC -> isItalic[k] = true
+                    TextFormat.UNDERLINE -> isUnderline[k] = true
+                }
+            }
+        }
+
+        val isTaskPrefix = BooleanArray(len)
+        val isCheckedTaskChar = BooleanArray(len)
+        val lines = raw.split('\n')
+        var lineOffset = 0
+        for (line in lines) {
+            val pLen = NoteBodyParser.taskPrefixLength(line)
+            if (pLen > 0) {
+                for (k in lineOffset until (lineOffset + pLen).coerceAtMost(len)) {
+                    isTaskPrefix[k] = true
+                }
+                if (NoteBodyParser.isCheckedLine(line)) {
+                    for (k in (lineOffset + pLen) until (lineOffset + line.length).coerceAtMost(len)) {
+                        isCheckedTaskChar[k] = true
+                    }
+                }
+            }
+            lineOffset += line.length + 1
+        }
+
+        val origToTrans = IntArray(len + 1)
+        val transToOrigList = ArrayList<Int>(len + 1)
+
+        val transformed = buildAnnotatedString {
+            var outIdx = 0
+            for (i in 0 until len) {
+                origToTrans[i] = outIdx
+                if (isFormatMarker[i]) continue
+
+                transToOrigList.add(i)
+                append(raw[i])
+
+                val bold = isBold[i]
+                val italic = isItalic[i]
+                val underline = isUnderline[i]
+                val strike = isCheckedTaskChar[i]
+
+                if (isTaskPrefix[i]) {
                     addStyle(
                         style = SpanStyle(
                             color = Color.Transparent,
                             fontFamily = monoFamily,
-                            fontSize = if (pLen == 6) 6.5.sp else 10.sp,
+                            fontSize = 10.sp,
                         ),
-                        start = offset,
-                        end = (offset + pLen).coerceAtMost(raw.length),
+                        start = outIdx,
+                        end = outIdx + 1,
                     )
-                    if (NoteBodyParser.isCheckedLine(line) && line.length > pLen) {
-                        addStyle(
-                            style = SpanStyle(
-                                color = contentColor.copy(alpha = 0.62f),
-                                textDecoration = TextDecoration.LineThrough,
-                            ),
-                            start = offset + pLen,
-                            end = offset + line.length,
+                } else if (bold || italic || underline || strike) {
+                    val decoration = when {
+                        underline && strike -> TextDecoration.combine(
+                            listOf(TextDecoration.Underline, TextDecoration.LineThrough)
                         )
+                        underline -> TextDecoration.Underline
+                        strike -> TextDecoration.LineThrough
+                        else -> null
                     }
+                    addStyle(
+                        style = SpanStyle(
+                            color = if (strike) contentColor.copy(alpha = 0.62f) else Color.Unspecified,
+                            fontWeight = if (bold) FontWeight.Bold else null,
+                            fontStyle = if (italic) FontStyle.Italic else null,
+                            textDecoration = decoration,
+                        ),
+                        start = outIdx,
+                        end = outIdx + 1,
+                    )
                 }
-                offset += line.length + 1
+                outIdx++
             }
+            origToTrans[len] = outIdx
+            transToOrigList.add(len)
         }
-        return TransformedText(annotated, OffsetMapping.Identity)
+
+        val transToOrig = transToOrigList.toIntArray()
+        val transLen = transformed.length
+
+        val mapping = object : OffsetMapping {
+            override fun originalToTransformed(offset: Int): Int =
+                origToTrans[offset.coerceIn(0, len)]
+
+            override fun transformedToOriginal(offset: Int): Int =
+                transToOrig[offset.coerceIn(0, transLen)]
+        }
+
+        return TransformedText(transformed, mapping)
     }
 }
 
@@ -140,7 +222,7 @@ fun NoteEditorScreen(
     onTagToggle: (String) -> Unit,
     onAddCustomTag: (String) -> Unit,
     onTogglePin: () -> Unit,
-    onToggleFullWidth: () -> Unit,
+    onToggleFormat: (TextFormat) -> Unit,
     onToggleTodoForSelection: () -> Unit,
     onToggleCheckboxAtLine: (Int) -> Unit,
     onSaveNow: (onComplete: () -> Unit) -> Unit,
@@ -160,8 +242,8 @@ fun NoteEditorScreen(
     var isExiting by remember { mutableStateOf(false) }
     var bodyTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
 
-    val taskTransformation = remember(contentColor) {
-        InlineTaskVisualTransformation(contentColor = contentColor, monoFamily = SourceCodePro)
+    val richTransformation = remember(contentColor) {
+        RichTaskVisualTransformation(contentColor = contentColor, monoFamily = SourceCodePro)
     }
     val taskSpans = remember(uiState.bodyValue.text) {
         NoteBodyParser.findTaskLineSpans(uiState.bodyValue.text)
@@ -279,14 +361,14 @@ fun NoteEditorScreen(
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    // Color swatches + selection-based to-do toggle & card width toggle
+                    // Color swatches + B / I / U / Checklist toolbar
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             NoteColor.entries.forEach { color ->
@@ -294,7 +376,7 @@ fun NoteEditorScreen(
                                 val swatchColor = palette.noteBackground(color)
                                 Box(
                                     modifier = Modifier
-                                        .size(28.dp)
+                                        .size(26.dp)
                                         .clip(CircleShape)
                                         .background(swatchColor, CircleShape)
                                         .border(
@@ -310,7 +392,7 @@ fun NoteEditorScreen(
                                             imageVector = Icons.Outlined.Check,
                                             contentDescription = "${color.label} selected",
                                             tint = palette.noteContent(color),
-                                            modifier = Modifier.size(16.dp),
+                                            modifier = Modifier.size(15.dp),
                                         )
                                     }
                                 }
@@ -318,31 +400,47 @@ fun NoteEditorScreen(
                         }
 
                         if (!uiState.isTrashed) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                // Turns selected line(s) (or current cursor line) into inline to-do items
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                BrutalIconButton(
+                                    icon = Icons.Outlined.FormatBold,
+                                    contentDescription = "Bold",
+                                    onClick = { onToggleFormat(TextFormat.BOLD) },
+                                    containerColor = palette.surfaceElevated,
+                                    contentColor = palette.onSurface,
+                                    size = 33.dp,
+                                    iconSize = 18.dp,
+                                    cornerRadius = 6.dp,
+                                    shadowOffset = 2.dp,
+                                )
+                                BrutalIconButton(
+                                    icon = Icons.Outlined.FormatItalic,
+                                    contentDescription = "Italic",
+                                    onClick = { onToggleFormat(TextFormat.ITALIC) },
+                                    containerColor = palette.surfaceElevated,
+                                    contentColor = palette.onSurface,
+                                    size = 33.dp,
+                                    iconSize = 18.dp,
+                                    cornerRadius = 6.dp,
+                                    shadowOffset = 2.dp,
+                                )
+                                BrutalIconButton(
+                                    icon = Icons.Outlined.FormatUnderlined,
+                                    contentDescription = "Underline",
+                                    onClick = { onToggleFormat(TextFormat.UNDERLINE) },
+                                    containerColor = palette.surfaceElevated,
+                                    contentColor = palette.onSurface,
+                                    size = 33.dp,
+                                    iconSize = 18.dp,
+                                    cornerRadius = 6.dp,
+                                    shadowOffset = 2.dp,
+                                )
                                 BrutalIconButton(
                                     icon = Icons.Outlined.Checklist,
                                     contentDescription = "Toggle to-do checkbox for selected lines",
                                     onClick = onToggleTodoForSelection,
                                     containerColor = palette.noteMint,
                                     contentColor = palette.onNoteMint,
-                                    size = 34.dp,
-                                    iconSize = 18.dp,
-                                    cornerRadius = 6.dp,
-                                    shadowOffset = 2.dp,
-                                )
-                                // Toggles full-width card span vs half-width 2-column card on the Home grid
-                                BrutalIconButton(
-                                    icon = Icons.Outlined.WidthFull,
-                                    contentDescription = if (uiState.isFullWidth) {
-                                        "Home card width: Full width (tap for half width)"
-                                    } else {
-                                        "Home card width: Half width (tap for full width)"
-                                    },
-                                    onClick = onToggleFullWidth,
-                                    containerColor = if (uiState.isFullWidth) palette.noteButter else palette.surfaceElevated,
-                                    contentColor = if (uiState.isFullWidth) palette.onNoteButter else palette.onSurface,
-                                    size = 34.dp,
+                                    size = 33.dp,
                                     iconSize = 18.dp,
                                     cornerRadius = 6.dp,
                                     shadowOffset = 2.dp,
@@ -463,7 +561,7 @@ fun NoteEditorScreen(
 
                     HorizontalDivider(thickness = 1.5.dp, color = contentColor.copy(alpha = 0.85f))
 
-                    // Unified mixed text + inline checkbox editor
+                    // Unified mixed text + inline formatting + inline checkbox editor
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -471,7 +569,7 @@ fun NoteEditorScreen(
                     ) {
                         if (uiState.bodyValue.text.isEmpty()) {
                             Text(
-                                text = "Write freely — select any line and tap the checklist icon below to turn it into a to-do.",
+                                text = "Write freely — select text for Bold, Italic, Underline, or tap the checklist icon for to-dos.",
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = contentColor.copy(alpha = 0.45f),
                             )
@@ -481,7 +579,7 @@ fun NoteEditorScreen(
                             value = uiState.bodyValue,
                             onValueChange = onBodyValueChange,
                             readOnly = uiState.isTrashed,
-                            visualTransformation = taskTransformation,
+                            visualTransformation = richTransformation,
                             onTextLayout = { bodyTextLayout = it },
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = contentColor),
                             cursorBrush = SolidColor(contentColor),
@@ -494,10 +592,15 @@ fun NoteEditorScreen(
                         val layoutResult = bodyTextLayout
                         if (layoutResult != null) {
                             val iconBoxPx = with(density) { 22.dp.toPx() }
+                            val transLen = layoutResult.layoutInput.text.length
+                            val mapping = remember(uiState.bodyValue.text, contentColor) {
+                                richTransformation.filter(AnnotatedString(uiState.bodyValue.text)).offsetMapping
+                            }
                             taskSpans.forEach { span ->
-                                if (span.startOffset < layoutResult.layoutInput.text.length) {
-                                    val box = layoutResult.getBoundingBox(span.startOffset)
-                                    val lineIndex = layoutResult.getLineForOffset(span.startOffset)
+                                val transOffset = mapping.originalToTransformed(span.startOffset)
+                                if (transOffset in 0 until transLen) {
+                                    val box = layoutResult.getBoundingBox(transOffset)
+                                    val lineIndex = layoutResult.getLineForOffset(transOffset)
                                     val lineTop = layoutResult.getLineTop(lineIndex)
                                     val lineBottom = layoutResult.getLineBottom(lineIndex)
                                     val centerY = ((lineTop + lineBottom - iconBoxPx) / 2f).roundToInt()

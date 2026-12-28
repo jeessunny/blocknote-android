@@ -4,9 +4,11 @@ import com.blocknote.app.data.model.AppSettings
 import com.blocknote.app.data.model.LayoutMode
 import com.blocknote.app.data.model.Note
 import com.blocknote.app.data.model.NoteColor
+import com.blocknote.app.data.model.SortOrder
 import com.blocknote.app.data.model.ThemeMode
 import com.blocknote.app.data.prefs.SettingsDataSource
 import com.blocknote.app.data.repository.NotesDataSource
+import com.blocknote.app.data.repository.TRASH_RETENTION_MS
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
@@ -30,12 +32,16 @@ class FakeSettingsDataSource(
         state.value = state.value.copy(defaultLayout = mode)
     }
 
-    override suspend fun setDefaultNoteColor(color: NoteColor) {
-        state.value = state.value.copy(defaultNoteColor = color)
+    override suspend fun setSortOrder(order: SortOrder) {
+        state.value = state.value.copy(sortOrder = order)
     }
 
     override suspend fun setConfirmBeforeDelete(confirm: Boolean) {
         state.value = state.value.copy(confirmBeforeDelete = confirm)
+    }
+
+    override suspend fun setAutoPurgeTrash(enabled: Boolean) {
+        state.value = state.value.copy(autoPurgeTrash = enabled)
     }
 
     override suspend fun markDatabaseSeeded() {
@@ -50,6 +56,7 @@ class FakeSettingsDataSource(
 class FakeNotesDataSource(
     initialNotes: List<Note> = emptyList(),
     initialTags: List<String> = listOf("WORK", "LIST", "IDEAS"),
+    private val settingsSource: FakeSettingsDataSource? = null,
 ) : NotesDataSource {
     private val notes = MutableStateFlow(initialNotes)
     private val tags = MutableStateFlow(initialTags)
@@ -85,6 +92,10 @@ class FakeNotesDataSource(
         notes.value = notes.value.map { if (it.id == id) it.copy(isPinned = pinned) else it }
     }
 
+    override suspend fun setColor(id: String, color: NoteColor) {
+        notes.value = notes.value.map { if (it.id == id) it.copy(color = color) else it }
+    }
+
     override suspend fun setArchived(id: String, archived: Boolean) {
         notes.value = notes.value.map {
             if (it.id == id) it.copy(isArchived = archived, isPinned = false, isTrashed = false) else it
@@ -109,6 +120,15 @@ class FakeNotesDataSource(
 
     override suspend fun emptyTrash() {
         notes.value = notes.value.filterNot { it.isTrashed }
+    }
+
+    override suspend fun purgeOldTrashIfEnabled(nowMs: Long): Int {
+        val enabled = settingsSource?.let { false } ?: false
+        if (!enabled) return 0
+        val cutoff = nowMs - TRASH_RETENTION_MS
+        val before = notes.value.size
+        notes.value = notes.value.filterNot { it.isTrashed && (it.trashedAt ?: it.updatedAt) < cutoff }
+        return before - notes.value.size
     }
 
     override suspend fun addTag(rawTag: String): String? {

@@ -5,8 +5,11 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.blocknote.app.data.model.LayoutMode
 import com.blocknote.app.data.model.Note
+import com.blocknote.app.data.model.NoteColor
+import com.blocknote.app.data.model.SortOrder
 import com.blocknote.app.data.prefs.SettingsDataSource
 import com.blocknote.app.data.repository.NotesDataSource
+import com.blocknote.app.util.NoteBodyParser
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -23,6 +26,7 @@ data class HomeUiState(
     val searchQuery: String = "",
     val activeFilter: String = HomeFilterKey.ALL.slug,
     val isListMode: Boolean = false,
+    val sortOrder: SortOrder = SortOrder.UPDATED,
     val totalActiveCount: Int = 0,
     val pinnedNotes: List<Note> = emptyList(),
     val recentNotes: List<Note> = emptyList(),
@@ -75,20 +79,28 @@ class HomeViewModel(
             } else if (trimmedQuery.startsWith("#")) {
                 note.hasTag && note.normalizedTag.lowercase().contains(tagQuery)
             } else {
+                val plainBody = NoteBodyParser.stripFormatMarkers(note.body).lowercase()
                 note.title.lowercase().contains(trimmedQuery) ||
-                    note.body.lowercase().contains(trimmedQuery) ||
+                    plainBody.contains(trimmedQuery) ||
                     (note.hasTag && note.normalizedTag.lowercase().contains(trimmedQuery))
             }
             matchesFilter && matchesQuery
         }
 
-        val pinned = filtered.filter { it.isPinned }
-        val recent = filtered.filterNot { it.isPinned }
+        val comparator: Comparator<Note> = when (settings.sortOrder) {
+            SortOrder.UPDATED -> compareByDescending<Note> { it.updatedAt }
+            SortOrder.CREATED -> compareByDescending<Note> { it.createdAt }
+            SortOrder.TITLE -> compareBy<Note> { it.title.lowercase() }.thenByDescending { it.updatedAt }
+        }
+
+        val pinned = filtered.filter { it.isPinned }.sortedWith(comparator)
+        val recent = filtered.filterNot { it.isPinned }.sortedWith(comparator)
 
         HomeUiState(
             searchQuery = f.query,
             activeFilter = validFilter,
             isListMode = isListMode,
+            sortOrder = settings.sortOrder,
             totalActiveCount = allActive.size,
             pinnedNotes = pinned,
             recentNotes = recent,
@@ -119,6 +131,48 @@ class HomeViewModel(
         viewModelScope.launch {
             val next = if (uiState.value.isListMode) LayoutMode.GRID else LayoutMode.LIST
             settingsRepo.setDefaultLayout(next)
+        }
+    }
+
+    fun onSortOrderChange(order: SortOrder) {
+        viewModelScope.launch {
+            settingsRepo.setSortOrder(order)
+        }
+    }
+
+    fun onTogglePin(note: Note) {
+        viewModelScope.launch {
+            notesRepo.setPinned(note.id, !note.isPinned)
+        }
+    }
+
+    fun onChangeColor(note: Note, color: NoteColor) {
+        viewModelScope.launch {
+            notesRepo.setColor(note.id, color)
+        }
+    }
+
+    fun onArchiveNote(note: Note) {
+        viewModelScope.launch {
+            notesRepo.setArchived(note.id, true)
+        }
+    }
+
+    fun onUnarchiveNote(noteId: String) {
+        viewModelScope.launch {
+            notesRepo.setArchived(noteId, false)
+        }
+    }
+
+    fun onTrashNote(note: Note) {
+        viewModelScope.launch {
+            notesRepo.moveToTrash(note.id)
+        }
+    }
+
+    fun onRestoreFromTrash(noteId: String) {
+        viewModelScope.launch {
+            notesRepo.restoreFromTrash(noteId)
         }
     }
 

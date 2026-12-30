@@ -12,10 +12,10 @@
 -keepclasseswithmembers class kotlinx.serialization.json.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keep,includedescriptorclasses class com.blocknote.app.data.model.**$$serializer { *; }
--keepclassmembers class com.blocknote.app.data.model.** {
+-keep,includedescriptorclasses class com.neonotes.app.data.model.**$$serializer { *; }
+-keepclassmembers class com.neonotes.app.data.model.** {
     *** Companion;
 }
--keepclasseswithmembers class com.blocknote.app.data.model.** {
+-keepclasseswithmembers class com.neonotes.app.data.model.** {
     kotlinx.serialization.KSerializer serializer(...);
 }

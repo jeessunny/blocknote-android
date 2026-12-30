@@ -30,15 +30,15 @@ val hasReleaseSigning = releaseStoreFilePath != null &&
     file(releaseStoreFilePath).exists()
 
 android {
-    namespace = "com.blocknote.app"
+    namespace = "com.neonotes.app"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.blocknote.app"
+        applicationId = "com.neonotes.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.1.8"
+        versionCode = 11
+        versionName = "0.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

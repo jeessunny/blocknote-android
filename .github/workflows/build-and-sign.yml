@@ -72,7 +72,7 @@ jobs:
           APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
           "$APKSIGNER" verify --print-certs "$APK"
-          cp "$APK" "BLOCKNOTE-${{ steps.version.outputs.tag }}-signed.apk"
+          cp "$APK" "Neonotes-${{ steps.version.outputs.tag }}-signed.apk"
 
       - name: Clean up decoded keystore
         if: always()
@@ -83,8 +83,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
-          name: BLOCKNOTE ${{ steps.version.outputs.tag }}
-          files: BLOCKNOTE-${{ steps.version.outputs.tag }}-signed.apk
+          name: Neonotes ${{ steps.version.outputs.tag }}
+          files: Neonotes-${{ steps.version.outputs.tag }}-signed.apk
           body_path: RELEASE_NOTES.txt
           generate_release_notes: false
           make_latest: true
@@ -93,8 +93,8 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: blocknote-release-signed-apk
-          path: BLOCKNOTE-${{ steps.version.outputs.tag }}-signed.apk
+          name: neonotes-release-signed-apk
+          path: Neonotes-${{ steps.version.outputs.tag }}-signed.apk
           retention-days: 30
 
       - name: Upload unit test report

@@ -1,8 +1,7 @@
-BLOCKNOTE v0.1.8
+Neonotes v0.2.0
 
-What's Fixed:
-• Reliable two-stage touch gesture on Home (works cleanly in BOTH List and Grid layouts):
-  - Press and hold still (~1s, or lift after the grab tick without moving) opens the top multi-select options bar and selects that note.
-  - Press, hold briefly, and move your finger immediately floats the card to rearrange notes with smooth top/bottom edge auto-scrolling — without flashing the options bar.
-• Fixed a gesture priority conflict where horizontal swipe cards and scrolling could steal drag-to-rearrange in Grid mode by handling the two-stage gesture on the Initial pointer pass inside the notes area (leaving the top bar, + New Note button, and sidebar drawer completely independent).
-• Normal taps, vertical scrolling, and quick left/right swipes to Archive or Trash remain instant and unaffected.
+What's New and Fixed:
+• Rebranded app to Neonotes with new package name (com.neonotes.app) and GitHub repository (jeessunny/neonotes-android).
+• Fixed copying formatted text: copying or cutting from the editor now strips inline stars (**, *), underlines (__), and checkbox brackets ([ ] / [x]) automatically so you always paste clean plain text.
+• Added global haptic feedback across buttons, chips, cards, checkboxes, switches, swipe actions, and drag/multi-select gestures.
+• Added a Haptics section in Settings with an ON/OFF toggle and adjustable vibration effect (Light, Medium, Strong) with instant live preview.

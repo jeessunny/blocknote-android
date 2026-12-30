@@ -19,5 +19,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "BLOCKNOTE"
+rootProject.name = "Neonotes"
 include(":app")

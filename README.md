@@ -1,6 +1,6 @@
-# BLOCKNOTE (Android) — Alpha v0.1.1
+# NEONOTES (Android) — Alpha v0.1.1
 
-Native **Kotlin + Jetpack Compose** notes app (zero WebView) implementing the **BLOCKNOTE** neo-brutalist design system.
+Native **Kotlin + Jetpack Compose** notes app (zero WebView) implementing the **NEONOTES** neo-brutalist design system.
 
 ## Screens & Features
 1. **Home** — Brand/menu button (opens sidebar for Archive, Trash, and Settings), layout toggle (mixed auto-width grid ↔ list), top-right **Sort** button (*Recently Updated*, *Newest Created*, *Title A–Z*), live search (`#tags` supported), dynamic tag filter chips, Pinned & Recent sections, **long-press Quick Actions** on cards (Pin/Unpin, Color, Archive, Trash with Undo), and non-overlapping `+ New Note` button.

@@ -50,8 +50,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -205,12 +203,14 @@ fun BrutalIconButton(
     iconSize: Dp = 20.dp,
     cornerRadius: Dp = 8.dp,
     shadowOffset: Dp = 3.dp,
+    hapticFeedback: Boolean = true,
 ) {
     BrutalSurface(
         modifier = modifier.size(size),
         backgroundColor = containerColor,
         cornerRadius = cornerRadius,
         shadowOffset = shadowOffset,
+        hapticFeedback = hapticFeedback,
         onClick = onClick,
     ) {
         Icon(

@@ -98,13 +98,20 @@ class NotesRepository(
     override suspend fun saveNote(note: Note) {
         val normalizedTag = Note.normalizeTag(note.tag)
         val mergedBody = NoteBodyParser.mergeLegacyChecklist(note.body, note.checklist)
-        val hasInlineTasks = NoteBodyParser.countTasks(mergedBody).second > 0
+        val (cleanBody, normalizedSpans) = if (note.styleSpans.isEmpty()) {
+            val rich = NoteBodyParser.extractPlainTextAndSpans(mergedBody)
+            rich.text to rich.spans
+        } else {
+            mergedBody to NoteBodyParser.normalizeStyleSpans(note.styleSpans, mergedBody.length)
+        }
+        val hasInlineTasks = NoteBodyParser.countTasks(cleanBody).second > 0
         val computedWords = WordCounter.countWords(
             title = note.title,
-            body = mergedBody,
+            body = cleanBody,
         )
         val toSave = note.copy(
-            body = mergedBody,
+            body = cleanBody,
+            styleSpans = normalizedSpans,
             checklist = emptyList(),
             tag = normalizedTag,
             isChecklistMode = hasInlineTasks,
@@ -182,14 +189,23 @@ class NotesRepository(
         val entities = payload.notes.map { note ->
             val normalized = Note.normalizeTag(note.tag)
             val mergedBody = NoteBodyParser.mergeLegacyChecklist(note.body, note.checklist)
-            val hasInlineTasks = NoteBodyParser.countTasks(mergedBody).second > 0
+            val (cleanBody, normalizedSpans) = if (note.styleSpans.isEmpty()) {
+                val rich = NoteBodyParser.extractPlainTextAndSpans(mergedBody)
+                rich.text to rich.spans
+            } else {
+                mergedBody to NoteBodyParser.normalizeStyleSpans(note.styleSpans, mergedBody.length)
+            }
+            val cleanTitle = NoteBodyParser.stripFormatMarkers(note.title)
+            val hasInlineTasks = NoteBodyParser.countTasks(cleanBody).second > 0
             NoteEntity.fromDomain(
                 note.copy(
-                    body = mergedBody,
+                    title = cleanTitle,
+                    body = cleanBody,
+                    styleSpans = normalizedSpans,
                     checklist = emptyList(),
                     isChecklistMode = hasInlineTasks,
                     tag = normalized,
-                    wordCount = WordCounter.countWords(note.title, mergedBody),
+                    wordCount = WordCounter.countWords(cleanTitle, cleanBody),
                 )
             )
         }

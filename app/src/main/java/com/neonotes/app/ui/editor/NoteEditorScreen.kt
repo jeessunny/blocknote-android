@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -64,10 +65,15 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -75,6 +81,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
@@ -96,62 +103,81 @@ import com.neonotes.app.ui.components.LocalNeonotesHaptics
 import com.neonotes.app.ui.theme.NeonotesThemeTokens
 import com.neonotes.app.ui.theme.SourceCodePro
 import com.neonotes.app.util.NoteBodyParser
+import com.neonotes.app.util.StyleSpan
 import com.neonotes.app.util.TextFormat
 import com.neonotes.app.util.TimeFormatter
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /**
- * Renders inline formatting (`**bold**`, `*italic*`, `__underline__`) and optional inline task
- * prefixes (`[ ] ` / `[x] `) while stripping formatting markers cleanly with exact [OffsetMapping].
+ * Applies rich-text [StyleSpan] formatting (bold, italic, underline) directly on plain text
+ * and visually hides inline task prefixes (`[ ] ` / `[x] `) with an exact 1:1 [OffsetMapping].
+ * Zero markdown syntax characters (`**`, `*`, `__`) are ever stored or rendered.
  */
 private class RichTaskVisualTransformation(
+    private val styleSpans: List<StyleSpan>,
     private val contentColor: Color,
     private val monoFamily: FontFamily,
-    private val includeTasks: Boolean = true,
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val raw = text.text
         val len = raw.length
         if (len == 0) return TransformedText(text, OffsetMapping.Identity)
 
-        val formatSpans = NoteBodyParser.findFormatSpans(raw)
-        val isFormatMarker = BooleanArray(len)
-        val isBold = BooleanArray(len)
-        val isItalic = BooleanArray(len)
-        val isUnderline = BooleanArray(len)
+        val transformed = buildAnnotatedString {
+            append(raw)
 
-        for (span in formatSpans) {
-            val mLen = span.format.marker.length
-            for (k in span.start until (span.start + mLen).coerceAtMost(len)) {
-                isFormatMarker[k] = true
-            }
-            for (k in (span.end - mLen).coerceAtLeast(0) until span.end.coerceAtMost(len)) {
-                isFormatMarker[k] = true
-            }
-            for (k in span.contentStart until span.contentEnd.coerceAtMost(len)) {
-                when (span.format) {
-                    TextFormat.BOLD -> isBold[k] = true
-                    TextFormat.ITALIC -> isItalic[k] = true
-                    TextFormat.UNDERLINE -> isUnderline[k] = true
+            // 1. Inline rich-text formatting spans (1:1 offset mapping!)
+            for (span in styleSpans) {
+                val s = span.start.coerceIn(0, len)
+                val e = span.end.coerceIn(0, len)
+                if (e > s) {
+                    addStyle(
+                        style = SpanStyle(
+                            fontWeight = if (span.format == TextFormat.BOLD) FontWeight.Bold else null,
+                            fontStyle = if (span.format == TextFormat.ITALIC) FontStyle.Italic else null,
+                            textDecoration = if (span.format == TextFormat.UNDERLINE) TextDecoration.Underline else null,
+                        ),
+                        start = s,
+                        end = e,
+                    )
                 }
             }
-        }
 
-        val isTaskPrefix = BooleanArray(len)
-        val isCheckedTaskChar = BooleanArray(len)
-        if (includeTasks) {
+            // 2. Visually hide task prefixes `[ ] ` / `[x] ` and strikethrough checked lines
             val lines = raw.split('\n')
             var lineOffset = 0
             for (line in lines) {
                 val pLen = NoteBodyParser.taskPrefixLength(line)
                 if (pLen > 0) {
-                    for (k in lineOffset until (lineOffset + pLen).coerceAtMost(len)) {
-                        isTaskPrefix[k] = true
-                    }
+                    val pEnd = (lineOffset + pLen).coerceAtMost(len)
+                    addStyle(
+                        style = SpanStyle(
+                            color = Color.Transparent,
+                            fontFamily = monoFamily,
+                            fontSize = 10.sp,
+                        ),
+                        start = lineOffset,
+                        end = pEnd,
+                    )
                     if (NoteBodyParser.isCheckedLine(line)) {
-                        for (k in (lineOffset + pLen) until (lineOffset + line.length).coerceAtMost(len)) {
-                            isCheckedTaskChar[k] = true
+                        val contentEnd = (lineOffset + line.length).coerceAtMost(len)
+                        if (contentEnd > pEnd) {
+                            val hasUnderline = styleSpans.any {
+                                it.format == TextFormat.UNDERLINE && it.end > pEnd && it.start < contentEnd
+                            }
+                            addStyle(
+                                style = SpanStyle(
+                                    color = contentColor.copy(alpha = 0.62f),
+                                    textDecoration = if (hasUnderline) {
+                                        TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
+                                    } else {
+                                        TextDecoration.LineThrough
+                                    },
+                                ),
+                                start = pEnd,
+                                end = contentEnd,
+                            )
                         }
                     }
                 }
@@ -159,71 +185,7 @@ private class RichTaskVisualTransformation(
             }
         }
 
-        val origToTrans = IntArray(len + 1)
-        val transToOrigList = ArrayList<Int>(len + 1)
-
-        val transformed = buildAnnotatedString {
-            var outIdx = 0
-            for (i in 0 until len) {
-                origToTrans[i] = outIdx
-                if (isFormatMarker[i]) continue
-
-                transToOrigList.add(i)
-                append(raw[i])
-
-                val bold = isBold[i]
-                val italic = isItalic[i]
-                val underline = isUnderline[i]
-                val strike = isCheckedTaskChar[i]
-
-                if (isTaskPrefix[i]) {
-                    addStyle(
-                        style = SpanStyle(
-                            color = Color.Transparent,
-                            fontFamily = monoFamily,
-                            fontSize = 10.sp,
-                        ),
-                        start = outIdx,
-                        end = outIdx + 1,
-                    )
-                } else if (bold || italic || underline || strike) {
-                    val decoration = when {
-                        underline && strike -> TextDecoration.combine(
-                            listOf(TextDecoration.Underline, TextDecoration.LineThrough)
-                        )
-                        underline -> TextDecoration.Underline
-                        strike -> TextDecoration.LineThrough
-                        else -> null
-                    }
-                    addStyle(
-                        style = SpanStyle(
-                            color = if (strike) contentColor.copy(alpha = 0.62f) else Color.Unspecified,
-                            fontWeight = if (bold) FontWeight.Bold else null,
-                            fontStyle = if (italic) FontStyle.Italic else null,
-                            textDecoration = decoration,
-                        ),
-                        start = outIdx,
-                        end = outIdx + 1,
-                    )
-                }
-                outIdx++
-            }
-            origToTrans[len] = outIdx
-            transToOrigList.add(len)
-        }
-
-        val transToOrig = transToOrigList.toIntArray()
-        val transLen = transformed.length
-
-        val mapping = object : OffsetMapping {
-            override fun originalToTransformed(offset: Int): Int =
-                origToTrans[offset.coerceIn(0, len)]
-
-            override fun transformedToOriginal(offset: Int): Int =
-                transToOrig[offset.coerceIn(0, transLen)]
-        }
-
-        return TransformedText(transformed, mapping)
+        return TransformedText(transformed, OffsetMapping.Identity)
     }
 }
 
@@ -261,18 +223,64 @@ fun NoteEditorScreen(
     var isExiting by remember { mutableStateOf(false) }
     var bodyTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
 
-    val bodyTransformation = remember(contentColor) {
-        RichTaskVisualTransformation(contentColor = contentColor, monoFamily = SourceCodePro, includeTasks = true)
+    val windowInfo = LocalWindowInfo.current
+    val titleFocusRequester = remember { FocusRequester() }
+    val bodyFocusRequester = remember { FocusRequester() }
+    var lastUserFocusedField by remember { mutableStateOf<EditorField?>(null) }
+    var wasWindowFocused by remember { mutableStateOf(windowInfo.isWindowFocused) }
+    var isRestoringFocus by remember { mutableStateOf(false) }
+
+    // Restore focus to the exact field (Title or Body) when a floating STT/dictation overlay
+    // (such as Whisperflow) closes and returns window focus to Neonotes. Without this, Android
+    // falls back to the first editable field in the layout tree (the Title/Heading).
+    LaunchedEffect(windowInfo.isWindowFocused, showNewTagDialog, showDeleteConfirm) {
+        val regainsFocus = !wasWindowFocused && windowInfo.isWindowFocused
+        wasWindowFocused = windowInfo.isWindowFocused
+        if (regainsFocus && !showNewTagDialog && !showDeleteConfirm && !uiState.isTrashed) {
+            isRestoringFocus = true
+            try {
+                when (lastUserFocusedField) {
+                    EditorField.BODY -> {
+                        runCatching { bodyFocusRequester.requestFocus() }
+                        onActiveFieldChange(EditorField.BODY)
+                    }
+                    EditorField.TITLE -> {
+                        runCatching { titleFocusRequester.requestFocus() }
+                        onActiveFieldChange(EditorField.TITLE)
+                    }
+                    null -> Unit
+                }
+                delay(200)
+            } finally {
+                isRestoringFocus = false
+            }
+        }
+    }
+
+    val bodyTransformation = remember(uiState.styleSpans, contentColor) {
+        RichTaskVisualTransformation(
+            styleSpans = uiState.styleSpans,
+            contentColor = contentColor,
+            monoFamily = SourceCodePro,
+        )
     }
     val taskSpans = remember(uiState.bodyValue.text) {
         NoteBodyParser.findTaskLineSpans(uiState.bodyValue.text)
     }
-    val activeFormats = remember(uiState.bodyValue, uiState.activeField) {
+    val activeFormats = remember(
+        uiState.styleSpans,
+        uiState.bodyValue.selection,
+        uiState.pendingFormats,
+        uiState.suppressedFormats,
+        uiState.activeField,
+    ) {
         if (uiState.activeField == EditorField.BODY) {
-            NoteBodyParser.activeFormatsAt(
-                uiState.bodyValue.text,
-                uiState.bodyValue.selection.start,
-                uiState.bodyValue.selection.end,
+            NoteBodyParser.activeFormatsForSpans(
+                spans = uiState.styleSpans,
+                selectionStart = uiState.bodyValue.selection.start,
+                selectionEnd = uiState.bodyValue.selection.end,
+                pendingFormats = uiState.pendingFormats,
+                suppressedFormats = uiState.suppressedFormats,
             )
         } else emptySet()
     }
@@ -333,6 +341,7 @@ fun NoteEditorScreen(
                                 iconSize = 18.dp,
                                 cornerRadius = 6.dp,
                                 shadowOffset = if (uiState.canUndo) 2.dp else 0.dp,
+                                hapticFeedback = uiState.canUndo,
                             )
                             BrutalIconButton(
                                 icon = Icons.AutoMirrored.Outlined.Redo,
@@ -344,6 +353,7 @@ fun NoteEditorScreen(
                                 iconSize = 18.dp,
                                 cornerRadius = 6.dp,
                                 shadowOffset = if (uiState.canRedo) 2.dp else 0.dp,
+                                hapticFeedback = uiState.canRedo,
                             )
                         } else {
                             BrutalBadge(
@@ -436,7 +446,10 @@ fun NoteEditorScreen(
                                             color = palette.outline,
                                             shape = CircleShape,
                                         )
-                                        .clickable(enabled = !uiState.isTrashed) { onColorChange(color) },
+                                        .clickable(enabled = !uiState.isTrashed) {
+                                            haptics.perform(HapticEvent.TICK)
+                                            onColorChange(color)
+                                        },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     if (selected) {
@@ -477,6 +490,7 @@ fun NoteEditorScreen(
                                     iconSize = 18.dp,
                                     cornerRadius = 6.dp,
                                     shadowOffset = if (isBodyFocused) 2.dp else 0.dp,
+                                    hapticFeedback = isBodyFocused,
                                 )
                                 BrutalIconButton(
                                     icon = Icons.Outlined.FormatItalic,
@@ -496,6 +510,7 @@ fun NoteEditorScreen(
                                     iconSize = 18.dp,
                                     cornerRadius = 6.dp,
                                     shadowOffset = if (isBodyFocused) 2.dp else 0.dp,
+                                    hapticFeedback = isBodyFocused,
                                 )
                                 BrutalIconButton(
                                     icon = Icons.Outlined.FormatUnderlined,
@@ -515,6 +530,7 @@ fun NoteEditorScreen(
                                     iconSize = 18.dp,
                                     cornerRadius = 6.dp,
                                     shadowOffset = if (isBodyFocused) 2.dp else 0.dp,
+                                    hapticFeedback = isBodyFocused,
                                 )
                                 BrutalIconButton(
                                     icon = Icons.Outlined.Checklist,
@@ -526,6 +542,7 @@ fun NoteEditorScreen(
                                     iconSize = 18.dp,
                                     cornerRadius = 6.dp,
                                     shadowOffset = if (isBodyFocused) 2.dp else 0.dp,
+                                    hapticFeedback = isBodyFocused,
                                 )
                             }
                         }
@@ -635,8 +652,21 @@ fun NoteEditorScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    // Title input (supports inline Bold / Italic / Underline without raw symbols!)
-                    Box(modifier = Modifier.fillMaxWidth()) {
+                    // Title input (plain text heading)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        if (event.changes.any { it.pressed }) {
+                                            lastUserFocusedField = EditorField.TITLE
+                                        }
+                                    }
+                                }
+                            },
+                    ) {
                         if (uiState.titleValue.text.isEmpty()) {
                             Text(
                                 text = "Note title...",
@@ -650,10 +680,22 @@ fun NoteEditorScreen(
                             readOnly = uiState.isTrashed,
                             textStyle = MaterialTheme.typography.headlineLarge.copy(color = contentColor),
                             cursorBrush = SolidColor(contentColor),
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .focusRequester(titleFocusRequester)
+                                .semantics { contentDescription = "Note title" }
                                 .onFocusChanged { focusState ->
-                                    if (focusState.isFocused) onActiveFieldChange(EditorField.TITLE)
+                                    if (focusState.isFocused) {
+                                        // Ignore Android's fallback focus jump to the first editable field (Title)
+                                        // when returning from a floating STT overlay (e.g. Whisperflow) while Body was active.
+                                        val blockAutoJump = (isRestoringFocus || !windowInfo.isWindowFocused) &&
+                                            lastUserFocusedField == EditorField.BODY
+                                        if (!blockAutoJump) {
+                                            lastUserFocusedField = EditorField.TITLE
+                                            onActiveFieldChange(EditorField.TITLE)
+                                        }
+                                    }
                                 },
                         )
                     }
@@ -664,7 +706,17 @@ fun NoteEditorScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 320.dp),
+                            .heightIn(min = 320.dp)
+                            .pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        if (event.changes.any { it.pressed }) {
+                                            lastUserFocusedField = EditorField.BODY
+                                        }
+                                    }
+                                }
+                            },
                     ) {
                         if (uiState.bodyValue.text.isEmpty()) {
                             Text(
@@ -682,11 +734,19 @@ fun NoteEditorScreen(
                             onTextLayout = { bodyTextLayout = it },
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = contentColor),
                             cursorBrush = SolidColor(contentColor),
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 320.dp)
+                                .focusRequester(bodyFocusRequester)
+                                .semantics { contentDescription = "Note body" }
                                 .onFocusChanged { focusState ->
-                                    if (focusState.isFocused) onActiveFieldChange(EditorField.BODY)
+                                    if (focusState.isFocused) {
+                                        if (windowInfo.isWindowFocused || lastUserFocusedField == null) {
+                                            lastUserFocusedField = EditorField.BODY
+                                        }
+                                        onActiveFieldChange(EditorField.BODY)
+                                    }
                                 },
                         )
 
@@ -694,11 +754,9 @@ fun NoteEditorScreen(
                         if (layoutResult != null) {
                             val iconBoxPx = with(density) { 22.dp.toPx() }
                             val transLen = layoutResult.layoutInput.text.length
-                            val mapping = remember(uiState.bodyValue.text, contentColor) {
-                                bodyTransformation.filter(AnnotatedString(uiState.bodyValue.text)).offsetMapping
-                            }
+                            // 1:1 OffsetMapping.Identity: span.startOffset matches transformed layout offset directly
                             taskSpans.forEach { span ->
-                                val transOffset = mapping.originalToTransformed(span.startOffset)
+                                val transOffset = span.startOffset
                                 if (transOffset in 0 until transLen) {
                                     val box = layoutResult.getBoundingBox(transOffset)
                                     val lineIndex = layoutResult.getLineForOffset(transOffset)

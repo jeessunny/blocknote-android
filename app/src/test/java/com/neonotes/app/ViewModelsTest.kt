@@ -144,13 +144,26 @@ class ViewModelsTest {
             assertEquals("Heading", afterBoldAttempt.titleValue.text)
             assertEquals("", afterBoldAttempt.bodyValue.text)
 
-            // Focus BODY and apply Italic
+            // Focus BODY and apply Italic — plain text MUST remain free of * markers
             vm.onActiveFieldChange(EditorField.BODY)
             awaitItem()
             vm.onBodyValueChange(TextFieldValue("Hello world", TextRange(6, 11)))
             awaitItem()
             vm.onToggleFormat(TextFormat.ITALIC)
-            assertEquals("Hello *world*", awaitItem().bodyValue.text)
+            val afterItalic = awaitItem()
+            assertEquals("Hello world", afterItalic.bodyValue.text)
+            assertFalse(afterItalic.bodyValue.text.contains("*"))
+            assertEquals(1, afterItalic.styleSpans.size)
+            assertEquals(TextFormat.ITALIC, afterItalic.styleSpans[0].format)
+            assertEquals(6, afterItalic.styleSpans[0].start)
+            assertEquals(11, afterItalic.styleSpans[0].end)
+
+            // Backspace char-by-char inside styled text never leaks '*'
+            vm.onBodyValueChange(TextFieldValue("Hello worl", TextRange(10)))
+            val afterBackspace = awaitItem()
+            assertEquals("Hello worl", afterBackspace.bodyValue.text)
+            assertFalse(afterBackspace.bodyValue.text.contains("*"))
+            assertEquals(10, afterBackspace.styleSpans[0].end)
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -172,6 +185,79 @@ class ViewModelsTest {
             vm.onBodyValueChange(TextFieldValue("Mutated"))
             advanceUntilIdle()
             expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun editorUndoAndRedoRestoreStyleSpansAndPreserveSortIndex() = runTest {
+        val existing = Note(id = "e1", title = "Ordered", body = "Hello", sortIndex = 7)
+        val repo = FakeNotesDataSource(listOf(existing))
+        val settings = FakeSettingsDataSource()
+        val vm = EditorViewModel(noteIdArg = "e1", notesRepo = repo, settingsRepo = settings)
+
+        vm.uiState.test {
+            awaitItem() // initial
+            val loaded = awaitItem()
+            assertEquals(7, loaded.sortIndex)
+
+            vm.onBodyValueChange(TextFieldValue("Hello", TextRange(0, 5)))
+            awaitItem()
+            vm.onToggleFormat(TextFormat.BOLD)
+            val bolded = awaitItem()
+            assertEquals("Hello", bolded.body)
+            assertEquals(1, bolded.styleSpans.size)
+
+            vm.onUndo()
+            val undone = awaitItem()
+            assertTrue(undone.styleSpans.isEmpty())
+            assertTrue(undone.canRedo)
+
+            vm.onRedo()
+            val redone = awaitItem()
+            assertEquals(1, redone.styleSpans.size)
+            assertFalse(redone.canRedo)
+
+            // Saving preserves sortIndex = 7 instead of resetting to 0
+            vm.saveNow()
+            advanceUntilIdle()
+            assertEquals(7, repo.getNoteById("e1")?.sortIndex)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun editorTogglingPendingBoldOffKeepsAlreadyTypedWordBold() = runTest {
+        val repo = FakeNotesDataSource()
+        val settings = FakeSettingsDataSource()
+        val vm = EditorViewModel(noteIdArg = null, notesRepo = repo, settingsRepo = settings)
+
+        vm.uiState.test {
+            awaitItem() // initial
+            awaitItem() // loaded
+
+            vm.onToggleFormat(TextFormat.BOLD)
+            val pendingOn = awaitItem()
+            assertTrue(TextFormat.BOLD in pendingOn.pendingFormats)
+
+            vm.onBodyValueChange(TextFieldValue("Hi", TextRange(2)))
+            val typedBold = awaitItem()
+            assertEquals("Hi", typedBold.body)
+            assertEquals(1, typedBold.styleSpans.size)
+            assertEquals(0 to 2, typedBold.styleSpans[0].start to typedBold.styleSpans[0].end)
+
+            // Toggle Bold OFF at end of "Hi": "Hi" stays bold, next typed text is plain!
+            vm.onToggleFormat(TextFormat.BOLD)
+            val pendingOff = awaitItem()
+            assertFalse(TextFormat.BOLD in pendingOff.pendingFormats)
+            assertTrue(TextFormat.BOLD in pendingOff.suppressedFormats)
+            assertEquals(1, pendingOff.styleSpans.size)
+
+            vm.onBodyValueChange(TextFieldValue("Hi ok", TextRange(5)))
+            val afterPlain = awaitItem()
+            assertEquals("Hi ok", afterPlain.body)
+            assertEquals(1, afterPlain.styleSpans.size)
+            assertEquals(0 to 2, afterPlain.styleSpans[0].start to afterPlain.styleSpans[0].end)
             cancelAndIgnoreRemainingEvents()
         }
     }

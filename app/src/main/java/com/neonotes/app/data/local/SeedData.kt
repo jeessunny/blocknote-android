@@ -2,6 +2,7 @@ package com.neonotes.app.data.local
 
 import com.neonotes.app.data.model.Note
 import com.neonotes.app.data.model.NoteColor
+import com.neonotes.app.util.NoteBodyParser
 import com.neonotes.app.util.WordCounter
 
 object SeedData {
@@ -9,9 +10,10 @@ object SeedData {
 
     /**
      * Single welcome guide note seeded on first launch (Archive and Trash start empty).
+     * Stored as pure plain text + StyleSpans (zero markdown stars).
      */
     fun buildInitialNotes(now: Long = System.currentTimeMillis()): List<Note> {
-        val body = buildString {
+        val rawBody = buildString {
             appendLine("Tap the **orange icon** at the top left to open the sidebar for Archive, Trash, and Settings.")
             appendLine("Use the top-right buttons to switch between **List / Grid** view and **Sort** by Recently Updated, Newest Created, or Custom.")
             appendLine()
@@ -32,22 +34,24 @@ object SeedData {
             appendLine("**Settings & Extras:**")
             appendLine("• Search notes by keyword or filter with tag chips (new notes start untagged)")
             appendLine("• Add or delete any tag (including defaults) in Settings")
-            appendLine("• Copy formatted text cleanly — stars and checkbox brackets are stripped automatically")
+            appendLine("• Copy formatted text cleanly — pure plain text with zero stars or brackets")
             appendLine("• Customize Haptic Feedback and vibration strength (Light, Medium, Strong) in Settings")
             appendLine("• Switch Light / Dark theme and enable 30-day Trash auto-purge")
             appendLine("• Export or import offline JSON backups")
             append("• Check for app updates directly from GitHub Releases in Settings")
         }
+        val rich = NoteBodyParser.extractPlainTextAndSpans(rawBody)
         val title = "Welcome to Neonotes"
         return listOf(
             Note(
                 id = "welcome-guide-note",
                 title = title,
-                body = body,
+                body = rich.text,
+                styleSpans = rich.spans,
                 tag = "",
                 color = NoteColor.BUTTER,
                 isPinned = true,
-                wordCount = WordCounter.countWords(title, body),
+                wordCount = WordCounter.countWords(title, rich.text),
                 createdAt = now,
                 updatedAt = now,
             ),

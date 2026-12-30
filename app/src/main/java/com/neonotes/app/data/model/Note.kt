@@ -1,6 +1,7 @@
 package com.neonotes.app.data.model
 
 import com.neonotes.app.util.NoteBodyParser
+import com.neonotes.app.util.StyleSpan
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
@@ -9,6 +10,7 @@ data class Note(
     val id: String = UUID.randomUUID().toString(),
     val title: String,
     val body: String = "",
+    val styleSpans: List<StyleSpan> = emptyList(),
     val checklist: List<ChecklistItem> = emptyList(),
     val isChecklistMode: Boolean = false,
     val tag: String = "",

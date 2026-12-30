@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [NoteEntity::class, CustomTagEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class NeonotesDatabase : RoomDatabase() {
@@ -24,6 +24,12 @@ abstract class NeonotesDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE notes ADD COLUMN stylesJson TEXT NOT NULL DEFAULT '[]'")
+            }
+        }
+
         @Volatile
         private var instance: NeonotesDatabase? = null
 
@@ -34,7 +40,7 @@ abstract class NeonotesDatabase : RoomDatabase() {
                     NeonotesDatabase::class.java,
                     DB_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

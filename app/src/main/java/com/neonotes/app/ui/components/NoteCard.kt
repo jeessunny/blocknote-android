@@ -28,6 +28,7 @@ import com.neonotes.app.data.model.NoteColor
 import com.neonotes.app.ui.theme.NeonotesThemeTokens
 import com.neonotes.app.util.NoteBlock
 import com.neonotes.app.util.NoteBodyParser
+import com.neonotes.app.util.RichTextContent
 import com.neonotes.app.util.TimeFormatter
 
 @Composable
@@ -60,13 +61,37 @@ fun NoteCard(
     val mergedBody = remember(note.body, note.checklist) {
         NoteBodyParser.mergeLegacyChecklist(note.body, note.checklist)
     }
-    val blocks = remember(mergedBody) {
-        NoteBodyParser.parseBlocks(mergedBody).filter { block ->
-            when (block) {
-                is NoteBlock.TextLine -> block.text.isNotBlank()
-                is NoteBlock.TaskLine -> true
-            }
+    val richBody = remember(mergedBody, note.styleSpans) {
+        if (note.styleSpans.isEmpty()) {
+            NoteBodyParser.extractPlainTextAndSpans(mergedBody)
+        } else {
+            RichTextContent(mergedBody, note.styleSpans)
         }
+    }
+    val plainLines = remember(richBody.text) { richBody.text.split('\n') }
+    val blocksWithOffsets = remember(plainLines) {
+        val result = mutableListOf<Triple<NoteBlock, Int, Int>>() // block, contentStartOffset, lineIndex
+        var offset = 0
+        plainLines.forEachIndexed { index, line ->
+            val pLen = NoteBodyParser.taskPrefixLength(line)
+            if (pLen > 0) {
+                result.add(
+                    Triple(
+                        NoteBlock.TaskLine(
+                            text = line.substring(pLen),
+                            checked = NoteBodyParser.isCheckedLine(line),
+                            lineIndex = index,
+                        ),
+                        offset + pLen,
+                        index,
+                    )
+                )
+            } else if (line.isNotBlank()) {
+                result.add(Triple(NoteBlock.TextLine(text = line, lineIndex = index), offset, index))
+            }
+            offset += line.length + 1
+        }
+        result
     }
 
     BrutalSurface(
@@ -190,16 +215,21 @@ fun NoteCard(
                     )
                 }
 
-                if (blocks.isNotEmpty()) {
+                if (blocksWithOffsets.isNotEmpty()) {
                     val maxPreviewBlocks = if (wideLayout) 6 else 4
                     var shownItems = 0
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         var i = 0
-                        while (i < blocks.size && shownItems < maxPreviewBlocks) {
-                            when (val block = blocks[i]) {
+                        while (i < blocksWithOffsets.size && shownItems < maxPreviewBlocks) {
+                            val (block, startOffset, _) = blocksWithOffsets[i]
+                            when (block) {
                                 is NoteBlock.TaskLine -> {
-                                    val formatted = remember(block.text) {
-                                        NoteBodyParser.buildFormattedPreview(block.text.ifBlank { " " })
+                                    val formatted = remember(block.text, richBody.spans, startOffset) {
+                                        NoteBodyParser.buildStyledText(
+                                            text = block.text.ifBlank { " " },
+                                            spans = richBody.spans,
+                                            baseOffset = startOffset,
+                                        )
                                     }
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -233,15 +263,30 @@ fun NoteCard(
                                 is NoteBlock.TextLine -> {
                                     // Merge consecutive text paragraphs into ONE Text so paragraph 1
                                     // never shows "..." mid-sentence before paragraph 2 starts!
-                                    val textGroup = mutableListOf<String>()
-                                    while (i < blocks.size && blocks[i] is NoteBlock.TextLine) {
-                                        textGroup.add((blocks[i] as NoteBlock.TextLine).text)
+                                    val groupStart = startOffset
+                                    val lastIdxStart = i
+                                    var groupEnd = startOffset + block.text.length
+                                    i++
+                                    while (i < blocksWithOffsets.size && blocksWithOffsets[i].first is NoteBlock.TextLine) {
+                                        val (nextBlock, nextOffset, _) = blocksWithOffsets[i]
+                                        groupEnd = nextOffset + (nextBlock as NoteBlock.TextLine).text.length
                                         i++
                                     }
-                                    val combinedText = textGroup.joinToString("\n")
+                                    val combinedText = if (i - lastIdxStart == 1) {
+                                        block.text
+                                    } else {
+                                        richBody.text.substring(
+                                            groupStart.coerceIn(0, richBody.text.length),
+                                            groupEnd.coerceIn(0, richBody.text.length),
+                                        ).trimEnd('\n')
+                                    }
                                     val remainingLines = (maxPreviewBlocks - shownItems).coerceAtLeast(1)
-                                    val formatted = remember(combinedText) {
-                                        NoteBodyParser.buildFormattedPreview(combinedText)
+                                    val formatted = remember(combinedText, richBody.spans, groupStart) {
+                                        NoteBodyParser.buildStyledText(
+                                            text = combinedText,
+                                            spans = richBody.spans,
+                                            baseOffset = groupStart,
+                                        )
                                     }
                                     Text(
                                         text = formatted,
@@ -250,7 +295,6 @@ fun NoteCard(
                                         maxLines = if (wideLayout) maxOf(remainingLines, 4) else maxOf(remainingLines, 3),
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    // Stop after showing a long multi-line text block that fills the card preview
                                     shownItems += remainingLines
                                 }
                             }

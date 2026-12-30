@@ -10,6 +10,7 @@ import com.neonotes.app.data.model.NoteColor
 import com.neonotes.app.data.prefs.SettingsDataSource
 import com.neonotes.app.data.repository.NotesDataSource
 import com.neonotes.app.util.NoteBodyParser
+import com.neonotes.app.util.StyleSpan
 import com.neonotes.app.util.TextFormat
 import com.neonotes.app.util.WordCounter
 import kotlinx.coroutines.Job
@@ -31,6 +32,7 @@ enum class EditorField {
 private data class EditorSnapshot(
     val titleValue: TextFieldValue,
     val bodyValue: TextFieldValue,
+    val styleSpans: List<StyleSpan>,
 )
 
 private const val MAX_HISTORY_SIZE = 40
@@ -40,12 +42,17 @@ data class EditorUiState(
     val isNewNote: Boolean = true,
     val titleValue: TextFieldValue = TextFieldValue(""),
     val bodyValue: TextFieldValue = TextFieldValue(""),
+    val styleSpans: List<StyleSpan> = emptyList(),
+    val pendingFormats: Set<TextFormat> = emptySet(),
+    val suppressedFormats: Set<TextFormat> = emptySet(),
     val activeField: EditorField = EditorField.BODY,
     val tag: String = "",
     val color: NoteColor = NoteColor.BUTTER,
     val isPinned: Boolean = false,
     val isArchived: Boolean = false,
     val isTrashed: Boolean = false,
+    val isFullWidth: Boolean = false,
+    val sortIndex: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val availableTags: List<String> = emptyList(),
@@ -113,9 +120,13 @@ class EditorViewModel(
     }
 
     private fun pushUndoSnapshot(current: EditorUiState) {
-        val snap = EditorSnapshot(current.titleValue, current.bodyValue)
+        val snap = EditorSnapshot(current.titleValue, current.bodyValue, current.styleSpans)
         val last = undoStack.lastOrNull()
-        if (last != null && last.titleValue.text == snap.titleValue.text && last.bodyValue.text == snap.bodyValue.text) {
+        if (last != null &&
+            last.titleValue.text == snap.titleValue.text &&
+            last.bodyValue.text == snap.bodyValue.text &&
+            last.styleSpans == snap.styleSpans
+        ) {
             return
         }
         undoStack.addLast(snap)
@@ -146,6 +157,12 @@ class EditorViewModel(
                 if (existing != null) {
                     val plainTitle = NoteBodyParser.stripFormatMarkers(existing.title)
                     val mergedBody = NoteBodyParser.mergeLegacyChecklist(existing.body, existing.checklist)
+                    val (cleanBody, initialSpans) = if (existing.styleSpans.isEmpty()) {
+                        val rich = NoteBodyParser.extractPlainTextAndSpans(mergedBody)
+                        rich.text to rich.spans
+                    } else {
+                        mergedBody to NoteBodyParser.normalizeStyleSpans(existing.styleSpans, mergedBody.length)
+                    }
                     localState.value = EditorUiState(
                         noteId = existing.id,
                         isNewNote = false,
@@ -154,14 +171,17 @@ class EditorViewModel(
                             selection = TextRange(plainTitle.length),
                         ),
                         bodyValue = TextFieldValue(
-                            text = mergedBody,
-                            selection = TextRange(mergedBody.length),
+                            text = cleanBody,
+                            selection = TextRange(cleanBody.length),
                         ),
+                        styleSpans = initialSpans,
                         tag = existing.normalizedTag,
                         color = existing.color,
                         isPinned = existing.isPinned,
                         isArchived = existing.isArchived,
                         isTrashed = existing.isTrashed,
+                        isFullWidth = existing.isFullWidth,
+                        sortIndex = existing.sortIndex,
                         createdAt = existing.createdAt,
                         updatedAt = existing.updatedAt,
                         isLoaded = true,
@@ -222,7 +242,14 @@ class EditorViewModel(
         val current = localState.value
         val textChanged = value.text != current.bodyValue.text
         if (!textChanged) {
-            localState.update { it.copy(bodyValue = value) }
+            val selectionMoved = value.selection != current.bodyValue.selection
+            localState.update {
+                it.copy(
+                    bodyValue = value,
+                    pendingFormats = if (selectionMoved) emptySet() else it.pendingFormats,
+                    suppressedFormats = if (selectionMoved) emptySet() else it.suppressedFormats,
+                )
+            }
             return
         }
 
@@ -242,9 +269,19 @@ class EditorViewModel(
             value
         }
 
+        // Update rich-text StyleSpans cleanly for typing, backspacing, paste, and STT dictation.
+        // Zero markdown stars ever live in finalBody.text!
+        val updatedSpans = NoteBodyParser.adjustStyleSpansForEdit(
+            spans = current.styleSpans,
+            oldText = current.bodyValue.text,
+            newText = finalBody.text,
+            pendingFormats = current.pendingFormats,
+        )
+
         localState.update {
             it.copy(
                 bodyValue = finalBody,
+                styleSpans = updatedSpans,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 isDirty = true,
@@ -257,12 +294,15 @@ class EditorViewModel(
     fun onUndo() {
         if (localState.value.isTrashed || undoStack.isEmpty()) return
         val current = localState.value
-        redoStack.addLast(EditorSnapshot(current.titleValue, current.bodyValue))
+        redoStack.addLast(EditorSnapshot(current.titleValue, current.bodyValue, current.styleSpans))
         val prev = undoStack.removeLast()
         localState.update {
             it.copy(
                 titleValue = prev.titleValue,
                 bodyValue = prev.bodyValue,
+                styleSpans = prev.styleSpans,
+                pendingFormats = emptySet(),
+                suppressedFormats = emptySet(),
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 isDirty = true,
@@ -275,12 +315,15 @@ class EditorViewModel(
     fun onRedo() {
         if (localState.value.isTrashed || redoStack.isEmpty()) return
         val current = localState.value
-        undoStack.addLast(EditorSnapshot(current.titleValue, current.bodyValue))
+        undoStack.addLast(EditorSnapshot(current.titleValue, current.bodyValue, current.styleSpans))
         val next = redoStack.removeLast()
         localState.update {
             it.copy(
                 titleValue = next.titleValue,
                 bodyValue = next.bodyValue,
+                styleSpans = next.styleSpans,
+                pendingFormats = emptySet(),
+                suppressedFormats = emptySet(),
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 isDirty = true,
@@ -326,28 +369,92 @@ class EditorViewModel(
     fun onToggleFormat(format: TextFormat) {
         if (localState.value.isTrashed || localState.value.activeField == EditorField.TITLE) return
         val current = localState.value
-        val result = NoteBodyParser.toggleFormatForSelection(
-            text = current.bodyValue.text,
-            selectionStart = current.bodyValue.selection.start,
-            selectionEnd = current.bodyValue.selection.end,
+        val selStart = minOf(current.bodyValue.selection.start, current.bodyValue.selection.end)
+        val selEnd = maxOf(current.bodyValue.selection.start, current.bodyValue.selection.end)
+
+        if (selStart == selEnd) {
+            val activeSpans = current.styleSpans.filter {
+                it.format == format && selStart in it.start..it.end && it.end > it.start
+            }
+            if (format in current.pendingFormats) {
+                // User just typed in this format and tapped the toolbar button to turn it off:
+                // keep the already-typed text styled and continue typing plain!
+                localState.update {
+                    it.copy(
+                        pendingFormats = it.pendingFormats - format,
+                        suppressedFormats = if (activeSpans.isNotEmpty()) it.suppressedFormats + format else it.suppressedFormats,
+                    )
+                }
+            } else if (format in current.suppressedFormats) {
+                localState.update {
+                    it.copy(
+                        pendingFormats = it.pendingFormats + format,
+                        suppressedFormats = it.suppressedFormats - format,
+                    )
+                }
+            } else if (activeSpans.isNotEmpty()) {
+                val atTrailingEdgeOnly = activeSpans.all { selStart == it.end }
+                if (atTrailingEdgeOnly) {
+                    // Cursor is right after a styled word — stop continuing that format cleanly
+                    localState.update {
+                        it.copy(suppressedFormats = it.suppressedFormats + format)
+                    }
+                } else {
+                    // Cursor is inside an existing span — unwrap that span cleanly
+                    pushUndoSnapshot(current)
+                    val updated = NoteBodyParser.toggleStyleSpan(
+                        spans = current.styleSpans,
+                        textLength = current.bodyValue.text.length,
+                        selectionStart = selStart,
+                        selectionEnd = selEnd,
+                        format = format,
+                    )
+                    localState.update {
+                        it.copy(
+                            styleSpans = updated,
+                            pendingFormats = it.pendingFormats - format,
+                            suppressedFormats = it.suppressedFormats - format,
+                            canUndo = undoStack.isNotEmpty(),
+                            canRedo = redoStack.isNotEmpty(),
+                            isDirty = true,
+                            saveStatusText = "Unsaved",
+                        )
+                    }
+                    scheduleAutosave()
+                }
+            } else {
+                localState.update {
+                    it.copy(
+                        pendingFormats = it.pendingFormats + format,
+                        suppressedFormats = it.suppressedFormats - format,
+                    )
+                }
+            }
+            return
+        }
+
+        // Selection range: toggle StyleSpan cleanly without mutating the plain text string!
+        val updatedSpans = NoteBodyParser.toggleStyleSpan(
+            spans = current.styleSpans,
+            textLength = current.bodyValue.text.length,
+            selectionStart = selStart,
+            selectionEnd = selEnd,
             format = format,
         )
-        if (result.text != current.bodyValue.text) {
+        if (updatedSpans != current.styleSpans) {
             pushUndoSnapshot(current)
+            localState.update {
+                it.copy(
+                    styleSpans = updatedSpans,
+                    suppressedFormats = it.suppressedFormats - format,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty(),
+                    isDirty = true,
+                    saveStatusText = "Unsaved",
+                )
+            }
+            scheduleAutosave()
         }
-        localState.update {
-            it.copy(
-                bodyValue = it.bodyValue.copy(
-                    text = result.text,
-                    selection = TextRange(result.selectionStart, result.selectionEnd),
-                ),
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty(),
-                isDirty = true,
-                saveStatusText = "Unsaved",
-            )
-        }
-        scheduleAutosave()
     }
 
     fun onToggleTodoForSelection() {
@@ -361,12 +468,18 @@ class EditorViewModel(
         if (result.text != current.bodyValue.text) {
             pushUndoSnapshot(current)
         }
+        val updatedSpans = NoteBodyParser.adjustStyleSpansForEdit(
+            spans = current.styleSpans,
+            oldText = current.bodyValue.text,
+            newText = result.text,
+        )
         localState.update {
             it.copy(
                 bodyValue = it.bodyValue.copy(
                     text = result.text,
                     selection = TextRange(result.selectionStart, result.selectionEnd),
                 ),
+                styleSpans = updatedSpans,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 isDirty = true,
@@ -425,6 +538,7 @@ class EditorViewModel(
             deletedOrArchivedOut = true
             val current = localState.value
             if (!current.isNewNote) {
+                if (current.isDirty) persistNote(current)
                 notesRepo.moveToTrash(current.noteId)
             } else if (current.hasContent) {
                 persistNote(current.copy(isTrashed = true, isPinned = false))
@@ -469,10 +583,12 @@ class EditorViewModel(
                 "Untitled List"
             } else "Untitled Note"
         }
+        val cleanSpans = NoteBodyParser.normalizeStyleSpans(state.styleSpans, state.bodyValue.text.length)
         val note = Note(
             id = state.noteId,
             title = resolvedTitle,
             body = state.bodyValue.text,
+            styleSpans = cleanSpans,
             checklist = emptyList(),
             isChecklistMode = hasInlineTasks,
             tag = Note.normalizeTag(state.tag),
@@ -480,9 +596,11 @@ class EditorViewModel(
             isPinned = state.isPinned,
             isArchived = state.isArchived,
             isTrashed = state.isTrashed,
+            isFullWidth = state.isFullWidth,
             createdAt = state.createdAt,
             updatedAt = now,
             trashedAt = if (state.isTrashed) now else null,
+            sortIndex = state.sortIndex,
         )
         notesRepo.saveNote(note)
         localState.update {

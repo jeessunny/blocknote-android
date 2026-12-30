@@ -1,7 +1,10 @@
-Neonotes v0.2.0
+Neonotes v0.2.1
 
 What's New and Fixed:
-• Rebranded app to Neonotes with new package name (com.neonotes.app) and GitHub repository (jeessunny/neonotes-android).
-• Fixed copying formatted text: copying or cutting from the editor now strips inline stars (**, *), underlines (__), and checkbox brackets ([ ] / [x]) automatically so you always paste clean plain text.
-• Added global haptic feedback across buttons, chips, cards, checkboxes, switches, swipe actions, and drag/multi-select gestures.
-• Added a Haptics section in Settings with an ON/OFF toggle and adjustable vibration effect (Light, Medium, Strong) with instant live preview.
+• Eliminated raw Markdown symbols completely: bold, italic, and underline are now stored as separate rich-text style ranges on pure plain text. Backspacing character by character, typing, cutting, copying, or pasting to other apps never shows formatting symbols.
+• Fixed speech-to-text auto-paste focus (e.g. Whisperflow): returning from a floating dictation overlay now restores focus directly to the exact field you were editing (Notes body or Title) instead of jumping into the Heading.
+• Fixed Custom sort order bug where editing a note reset its saved position to the top.
+• Ensured unsaved edits are persisted before moving a note to Trash from the editor.
+• Fixed toggling Bold, Italic, or Underline off while typing at the end of a styled word so previously styled text stays formatted and new text continues plain.
+• Preserved underline styling on checked checklist items and removed unused legacy formatting code and redundant UI allocations.
+• Disabled editor toolbar actions (such as Undo, Redo, or formatting while Title is focused) no longer trigger unnecessary haptic pulses.

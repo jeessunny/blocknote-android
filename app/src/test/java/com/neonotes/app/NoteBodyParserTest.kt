@@ -59,25 +59,111 @@ class NoteBodyParserTest {
     }
 
     @Test
-    fun togglesBoldItalicAndUnderlineFormatting() {
+    fun extractsLegacyMarkdownIntoPlainTextAndSpans() {
+        val legacy = "A **bold**, *italic*, and __underlined__ note."
+        val rich = NoteBodyParser.extractPlainTextAndSpans(legacy)
+        assertEquals("A bold, italic, and underlined note.", rich.text)
+        assertFalse(rich.text.contains("*"))
+        assertFalse(rich.text.contains("__"))
+        assertEquals(3, rich.spans.size)
+
+        val bold = rich.spans.first { it.format == TextFormat.BOLD }
+        assertEquals("bold", rich.text.substring(bold.start, bold.end))
+        val italic = rich.spans.first { it.format == TextFormat.ITALIC }
+        assertEquals("italic", rich.text.substring(italic.start, italic.end))
+        val underline = rich.spans.first { it.format == TextFormat.UNDERLINE }
+        assertEquals("underlined", rich.text.substring(underline.start, underline.end))
+
+        val rendered = NoteBodyParser.buildStyledText(rich.text, rich.spans)
+        assertEquals(rich.text, rendered.text)
+        assertEquals(3, rendered.spanStyles.size)
+    }
+
+    @Test
+    fun togglesStyleSpansAndNeverMutatesPlainText() {
         val base = "Hello world"
         val wStart = base.indexOf("world")
         val wEnd = wStart + 5
 
-        val bold = NoteBodyParser.toggleFormatForSelection(base, wStart, wEnd, TextFormat.BOLD)
-        assertEquals("Hello **world**", bold.text)
-        val unbold = NoteBodyParser.toggleFormatForSelection(bold.text, bold.selectionStart, bold.selectionEnd, TextFormat.BOLD)
-        assertEquals(base, unbold.text)
+        val bold = NoteBodyParser.toggleStyleSpan(emptyList(), base.length, wStart, wEnd, TextFormat.BOLD)
+        assertEquals(1, bold.size)
+        assertEquals(wStart, bold[0].start)
+        assertEquals(wEnd, bold[0].end)
 
-        val italic = NoteBodyParser.toggleFormatForSelection(base, wStart, wEnd, TextFormat.ITALIC)
-        assertEquals("Hello *world*", italic.text)
-        val unitalic = NoteBodyParser.toggleFormatForSelection(italic.text, italic.selectionStart, italic.selectionEnd, TextFormat.ITALIC)
-        assertEquals(base, unitalic.text)
+        // Toggle partial inside existing span -> splits cleanly without any marker leaks
+        val split = NoteBodyParser.toggleStyleSpan(bold, base.length, wStart + 1, wEnd - 1, TextFormat.BOLD)
+        assertEquals(2, split.size)
+        assertEquals("w", base.substring(split[0].start, split[0].end))
+        assertEquals("d", base.substring(split[1].start, split[1].end))
 
-        val underline = NoteBodyParser.toggleFormatForSelection(base, wStart, wEnd, TextFormat.UNDERLINE)
-        assertEquals("Hello __world__", underline.text)
-        val ununderline = NoteBodyParser.toggleFormatForSelection(underline.text, underline.selectionStart, underline.selectionEnd, TextFormat.UNDERLINE)
-        assertEquals(base, ununderline.text)
+        // Merge across entire line -> single span
+        val merged = NoteBodyParser.toggleStyleSpan(split, base.length, 0, base.length, TextFormat.BOLD)
+        assertEquals(1, merged.size)
+        assertEquals(0, merged[0].start)
+        assertEquals(base.length, merged[0].end)
+
+        // Collapsed cursor inside span -> removes span
+        val cleared = NoteBodyParser.toggleStyleSpan(merged, base.length, 4, 4, TextFormat.BOLD)
+        assertTrue(cleared.isEmpty())
+    }
+
+    @Test
+    fun backspaceCharByCharShrinksAndDropsSpansWithZeroStars() {
+        var text = "Hi"
+        var spans = NoteBodyParser.toggleStyleSpan(emptyList(), text.length, 0, 2, TextFormat.BOLD)
+        assertEquals(1, spans.size)
+
+        // Backspace 'i' -> "H" (span shrinks to 0..1, zero stars)
+        spans = NoteBodyParser.adjustStyleSpansForEdit(spans, text, "H")
+        text = "H"
+        assertFalse(text.contains("*"))
+        assertEquals(1, spans.size)
+        assertEquals(0, spans[0].start)
+        assertEquals(1, spans[0].end)
+
+        // Backspace 'H' -> "" (span dropped cleanly, zero stars)
+        spans = NoteBodyParser.adjustStyleSpansForEdit(spans, text, "")
+        text = ""
+        assertEquals("", text)
+        assertTrue(spans.isEmpty())
+    }
+
+    @Test
+    fun insertAndActiveFormatsRespectPendingAndSuppressedFormats() {
+        val text = "Hi"
+        val afterInsert = NoteBodyParser.adjustStyleSpansForEdit(
+            spans = emptyList(),
+            oldText = "",
+            newText = text,
+            pendingFormats = setOf(TextFormat.BOLD),
+        )
+        assertEquals(1, afterInsert.size)
+        assertTrue(
+            TextFormat.BOLD in NoteBodyParser.activeFormatsForSpans(
+                spans = afterInsert,
+                selectionStart = 2,
+                selectionEnd = 2,
+            )
+        )
+        assertFalse(
+            TextFormat.BOLD in NoteBodyParser.activeFormatsForSpans(
+                spans = afterInsert,
+                selectionStart = 2,
+                selectionEnd = 2,
+                suppressedFormats = setOf(TextFormat.BOLD),
+            )
+        )
+
+        // Typing inside existing bold span expands it
+        val expanded = NoteBodyParser.adjustStyleSpansForEdit(afterInsert, "Hi", "Hxi")
+        assertEquals(0, expanded[0].start)
+        assertEquals(3, expanded[0].end)
+
+        // STT paste replacing middle of text shifts trailing span cleanly
+        val trailing = NoteBodyParser.toggleStyleSpan(emptyList(), "a b".length, 2, 3, TextFormat.ITALIC)
+        val afterStt = NoteBodyParser.adjustStyleSpansForEdit(trailing, "a b", "alpha b")
+        assertEquals(6, afterStt[0].start)
+        assertEquals(7, afterStt[0].end)
     }
 
     @Test
@@ -86,27 +172,6 @@ class NoteBodyParserTest {
         assertEquals("A bold, italic, and underlined note.", NoteBodyParser.stripFormatMarkers(formatted))
         assertEquals("A bold, italic, and underlined note.", NoteBodyParser.buildFormattedPreview(formatted).text)
         assertEquals(6, WordCounter.countWords("Title", formatted))
-    }
-
-    @Test
-    fun boldOnBoldAndPartialOverlapNeverLeakMarkers() {
-        val boldText = "Hello **world**"
-        // 1. Cursor inside already-bold word -> unwraps cleanly
-        val unwrappedCursor = NoteBodyParser.toggleFormatForSelection(boldText, 10, 10, TextFormat.BOLD)
-        assertEquals("Hello world", unwrappedCursor.text)
-
-        // 2. Partial selection inside already-bold word -> unwraps cleanly (no **** or broken markers!)
-        val unwrappedPartial = NoteBodyParser.toggleFormatForSelection(boldText, 9, 12, TextFormat.BOLD)
-        assertEquals("Hello world", unwrappedPartial.text)
-
-        // 3. Selecting across plain + already-bold text -> merges into a single clean bold span
-        val merged = NoteBodyParser.toggleFormatForSelection(boldText, 0, boldText.length, TextFormat.BOLD)
-        assertEquals("**Hello world**", merged.text)
-        assertTrue(TextFormat.BOLD in NoteBodyParser.activeFormatsAt(merged.text, 4, 4))
-
-        // 4. Tapping bold again on the merged span -> completely plain text
-        val plainAgain = NoteBodyParser.toggleFormatForSelection(merged.text, merged.selectionStart, merged.selectionEnd, TextFormat.BOLD)
-        assertEquals("Hello world", plainAgain.text)
     }
 
     @Test

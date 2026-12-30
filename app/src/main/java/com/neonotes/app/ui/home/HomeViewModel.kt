@@ -104,8 +104,11 @@ class HomeViewModel(
 
         val pinned = filtered.filter { it.isPinned }.sortedWith(comparator)
         val recent = filtered.filterNot { it.isPinned }.sortedWith(comparator)
-        val activeIdSet = allActive.map { it.id }.toSet()
-        val cleanedSelection = f.selectedIds.intersect(activeIdSet)
+        val cleanedSelection = if (f.selectedIds.isEmpty()) {
+            emptySet()
+        } else {
+            f.selectedIds.intersect(allActive.mapTo(HashSet(allActive.size)) { it.id })
+        }
 
         HomeUiState(
             searchQuery = f.query,

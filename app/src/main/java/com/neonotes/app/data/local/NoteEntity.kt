@@ -6,6 +6,7 @@ import androidx.room.PrimaryKey
 import com.neonotes.app.data.model.ChecklistItem
 import com.neonotes.app.data.model.Note
 import com.neonotes.app.data.model.NoteColor
+import com.neonotes.app.util.StyleSpan
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -37,6 +38,7 @@ data class NoteEntity(
     val updatedAt: Long,
     val trashedAt: Long?,
     val sortIndex: Int = 0,
+    val stylesJson: String = "[]",
 ) {
     fun toDomain(): Note {
         val checklist = try {
@@ -45,10 +47,17 @@ data class NoteEntity(
         } catch (_: Exception) {
             emptyList()
         }
+        val styleSpans = try {
+            if (stylesJson.isBlank() || stylesJson == "[]") emptyList()
+            else jsonCodec.decodeFromString<List<StyleSpan>>(stylesJson)
+        } catch (_: Exception) {
+            emptyList()
+        }
         return Note(
             id = id,
             title = title,
             body = body,
+            styleSpans = styleSpans,
             checklist = checklist,
             isChecklistMode = isChecklistMode,
             tag = tag,
@@ -83,6 +92,7 @@ data class NoteEntity(
             updatedAt = note.updatedAt,
             trashedAt = note.trashedAt,
             sortIndex = note.sortIndex,
+            stylesJson = jsonCodec.encodeToString(note.styleSpans),
         )
     }
 }

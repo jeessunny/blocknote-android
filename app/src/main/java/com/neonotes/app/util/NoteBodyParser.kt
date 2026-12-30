@@ -7,12 +7,26 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import com.neonotes.app.data.model.ChecklistItem
+import kotlinx.serialization.Serializable
 
+@Serializable
 enum class TextFormat(val marker: String, val label: String) {
     BOLD("**", "Bold"),
     ITALIC("*", "Italic"),
     UNDERLINE("__", "Underline"),
 }
+
+@Serializable
+data class StyleSpan(
+    val format: TextFormat,
+    val start: Int,
+    val end: Int,
+)
+
+data class RichTextContent(
+    val text: String,
+    val spans: List<StyleSpan>,
+)
 
 data class InlineFormatSpan(
     val format: TextFormat,
@@ -290,145 +304,6 @@ object NoteBodyParser {
     }
 
     /**
-     * Returns which [TextFormat]s are currently active at [selectionStart]..[selectionEnd].
-     */
-    fun activeFormatsAt(text: String, selectionStart: Int, selectionEnd: Int): Set<TextFormat> {
-        if (text.isEmpty()) return emptySet()
-        val start = minOf(selectionStart, selectionEnd).coerceIn(0, text.length)
-        val end = maxOf(selectionStart, selectionEnd).coerceIn(0, text.length)
-        val spans = findFormatSpans(text)
-        return spans.filter { span ->
-            if (start == end) {
-                start in span.contentStart..span.contentEnd
-            } else {
-                start >= span.contentStart && end <= span.contentEnd
-            }
-        }.map { it.format }.toSet()
-    }
-
-    /**
-     * Span-aware, idempotent toggle for inline **bold**, *italic*, and __underline__.
-     * - If cursor or selection is inside an existing span of [format], unwraps that span cleanly.
-     * - If selection overlaps or contains existing spans of [format], strips inner redundant markers
-     *   first so double-wrapping (like `****text****`) can never happen.
-     * - Otherwise wraps the selection cleanly once (or inserts an empty pair for a collapsed cursor).
-     */
-    fun toggleFormatForSelection(
-        text: String,
-        selectionStart: Int,
-        selectionEnd: Int,
-        format: TextFormat,
-    ): ToggleTaskResult {
-        val start = minOf(selectionStart, selectionEnd).coerceIn(0, text.length)
-        val end = maxOf(selectionStart, selectionEnd).coerceIn(0, text.length)
-        val marker = format.marker
-        val mLen = marker.length
-
-        // 1. Exact outer markers directly touching selection
-        val hasOuterMarkers = start >= mLen &&
-            end + mLen <= text.length &&
-            text.substring(start - mLen, start) == marker &&
-            text.substring(end, end + mLen) == marker &&
-            !(format == TextFormat.ITALIC && isDoubleStarBoundary(text, start - mLen, end))
-
-        if (hasOuterMarkers) {
-            val newText = text.removeRange(end, end + mLen).removeRange(start - mLen, start)
-            return ToggleTaskResult(
-                text = newText,
-                selectionStart = (start - mLen).coerceIn(0, newText.length),
-                selectionEnd = (end - mLen).coerceIn(0, newText.length),
-            )
-        }
-
-        // 2. Check existing spans of the SAME format to prevent nested/broken markers (e.g. ****word****)
-        val sameFormatSpans = findFormatSpans(text).filter { it.format == format }
-
-        // 2a. Cursor or selection falls inside (or equals) an existing span of the same format -> unwrap it!
-        val enclosingSpan = sameFormatSpans.firstOrNull { span ->
-            if (start == end) {
-                start in span.start..span.end
-            } else {
-                start >= span.start && end <= span.end
-            }
-        }
-        if (enclosingSpan != null) {
-            val newText = text
-                .removeRange(enclosingSpan.end - mLen, enclosingSpan.end)
-                .removeRange(enclosingSpan.start, enclosingSpan.start + mLen)
-            val adjStart = when {
-                start <= enclosingSpan.start -> start
-                start < enclosingSpan.start + mLen -> enclosingSpan.start
-                start <= enclosingSpan.end - mLen -> start - mLen
-                start < enclosingSpan.end -> enclosingSpan.end - mLen * 2
-                else -> start - mLen * 2
-            }
-            val adjEnd = when {
-                end <= enclosingSpan.start -> end
-                end < enclosingSpan.start + mLen -> enclosingSpan.start
-                end <= enclosingSpan.end - mLen -> end - mLen
-                end < enclosingSpan.end -> enclosingSpan.end - mLen * 2
-                else -> end - mLen * 2
-            }
-            return ToggleTaskResult(
-                text = newText,
-                selectionStart = adjStart.coerceIn(0, newText.length),
-                selectionEnd = adjEnd.coerceIn(0, newText.length),
-            )
-        }
-
-        // 2b. Selection overlaps one or more existing spans of the same format -> strip inner markers first
-        val overlappingSpans = if (start < end) {
-            sameFormatSpans.filter { span -> span.start < end && span.end > start }
-        } else emptyList()
-
-        if (overlappingSpans.isNotEmpty()) {
-            // Merge selection with any partially-overlapped spans so no stray half-marker remains
-            val rangeStart = minOf(start, overlappingSpans.minOf { it.start })
-            val rangeEnd = maxOf(end, overlappingSpans.maxOf { it.end })
-            val markerIndices = BooleanArray(text.length)
-            for (span in overlappingSpans) {
-                for (k in span.start until (span.start + mLen).coerceAtMost(text.length)) {
-                    markerIndices[k] = true
-                }
-                for (k in (span.end - mLen).coerceAtLeast(0) until span.end.coerceAtMost(text.length)) {
-                    markerIndices[k] = true
-                }
-            }
-            val cleanedInner = buildString {
-                for (idx in rangeStart until rangeEnd) {
-                    if (!markerIndices[idx]) append(text[idx])
-                }
-            }
-            val wrapped = "$marker$cleanedInner$marker"
-            val newText = text.replaceRange(rangeStart, rangeEnd, wrapped)
-            return ToggleTaskResult(
-                text = newText,
-                selectionStart = rangeStart + mLen,
-                selectionEnd = rangeStart + mLen + cleanedInner.length,
-            )
-        }
-
-        // 3. Normal case: wrap cleanly once
-        val selected = text.substring(start, end)
-        val wrapped = "$marker$selected$marker"
-        val newText = text.replaceRange(start, end, wrapped)
-        return ToggleTaskResult(
-            text = newText,
-            selectionStart = start + mLen,
-            selectionEnd = end + mLen,
-        )
-    }
-
-    private fun isDoubleStarBoundary(text: String, openStarStart: Int, closeStarStart: Int): Boolean {
-        val leftIsDouble = openStarStart > 0 && text[openStarStart - 1] == '*'
-        val rightIsDouble = closeStarStart + 2 < text.length && text[closeStarStart + 2] == '*'
-        // Allow * inside ***bold+italic***, only reject matching the stars of **bold**
-        val leftIsTriple = leftIsDouble && openStarStart >= 2 && text[openStarStart - 2] == '*'
-        val rightIsTriple = rightIsDouble && closeStarStart + 3 < text.length && text[closeStarStart + 3] == '*'
-        return (leftIsDouble && !leftIsTriple) || (rightIsDouble && !rightIsTriple)
-    }
-
-    /**
      * Finds all inline formatting spans (**bold**, *italic*, __underline__) within a text string.
      * Supports independent and nested combinations (e.g., ***bold italic*** or **__bold underline__**).
      */
@@ -627,6 +502,238 @@ object NoteBodyParser {
             .replace("__", "")
             .replace(Regex("(?<=^|[\\s(\\[{\"'.,;:!?])\\*(?=\\S)"), "")
             .replace(Regex("(?<=\\S)\\*(?=$|[\\s)\\]}\"'.,;:!?])"), "")
+    }
+
+    /**
+     * Converts any legacy markdown text (`**bold**`, `*italic*`, `__underline__`) into
+     * pure plain text plus separate [StyleSpan] character ranges.
+     */
+    fun extractPlainTextAndSpans(raw: String): RichTextContent {
+        if (raw.isEmpty()) return RichTextContent("", emptyList())
+        val legacy = findFormatSpans(raw)
+        if (legacy.isEmpty()) return RichTextContent(raw, emptyList())
+
+        val len = raw.length
+        val isMarker = BooleanArray(len)
+        for (span in legacy) {
+            val mLen = span.format.marker.length
+            for (k in span.start until (span.start + mLen).coerceAtMost(len)) isMarker[k] = true
+            for (k in (span.end - mLen).coerceAtLeast(0) until span.end.coerceAtMost(len)) isMarker[k] = true
+        }
+
+        val origToPlain = IntArray(len + 1)
+        val plain = buildString(len) {
+            var out = 0
+            for (i in 0 until len) {
+                origToPlain[i] = out
+                if (!isMarker[i]) {
+                    append(raw[i])
+                    out++
+                }
+            }
+            origToPlain[len] = out
+        }
+
+        val mapped = legacy.mapNotNull { span ->
+            val s = origToPlain[span.contentStart.coerceIn(0, len)]
+            val e = origToPlain[span.contentEnd.coerceIn(0, len)]
+            if (e > s) StyleSpan(span.format, s, e) else null
+        }
+        return RichTextContent(plain, normalizeStyleSpans(mapped, plain.length))
+    }
+
+    /**
+     * Clamps, drops empty ranges, sorts, and merges overlapping or adjacent spans per [TextFormat].
+     */
+    fun normalizeStyleSpans(spans: List<StyleSpan>, textLength: Int): List<StyleSpan> {
+        if (spans.isEmpty() || textLength <= 0) return emptyList()
+        val result = mutableListOf<StyleSpan>()
+        for (format in TextFormat.entries) {
+            val filtered = spans
+                .filter { it.format == format }
+                .map { StyleSpan(format, it.start.coerceIn(0, textLength), it.end.coerceIn(0, textLength)) }
+                .filter { it.end > it.start }
+                .sortedWith(compareBy<StyleSpan> { it.start }.thenBy { it.end })
+
+            for (span in filtered) {
+                val last = result.lastOrNull()
+                if (last != null && last.format == format && span.start <= last.end) {
+                    result[result.lastIndex] = last.copy(end = maxOf(last.end, span.end))
+                } else {
+                    result.add(span)
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * Updates [StyleSpan] ranges cleanly across any text edit (typing, single-char backspace,
+     * selection replacement, paste, or STT dictation) so spans shrink/drop cleanly without stars.
+     */
+    fun adjustStyleSpansForEdit(
+        spans: List<StyleSpan>,
+        oldText: String,
+        newText: String,
+        pendingFormats: Set<TextFormat> = emptySet(),
+    ): List<StyleSpan> {
+        if (oldText == newText) return normalizeStyleSpans(spans, newText.length)
+        val minLen = minOf(oldText.length, newText.length)
+        var prefixLen = 0
+        while (prefixLen < minLen && oldText[prefixLen] == newText[prefixLen]) {
+            prefixLen++
+        }
+        var suffixLen = 0
+        while (suffixLen < (minLen - prefixLen) &&
+            oldText[oldText.length - 1 - suffixLen] == newText[newText.length - 1 - suffixLen]
+        ) {
+            suffixLen++
+        }
+
+        val oldEditEnd = oldText.length - suffixLen
+        val newEditEnd = newText.length - suffixLen
+        val delta = newEditEnd - oldEditEnd
+        val isPureInsert = oldEditEnd == prefixLen && newEditEnd > prefixLen
+
+        val adjusted = mutableListOf<StyleSpan>()
+        for (span in spans) {
+            val s = span.start
+            val e = span.end
+            if (e <= prefixLen) {
+                adjusted.add(span)
+            } else if (s >= oldEditEnd) {
+                adjusted.add(span.copy(start = s + delta, end = e + delta))
+            } else if (isPureInsert) {
+                // Insertion strictly inside a span expands it cleanly
+                if (s < prefixLen && prefixLen < e) {
+                    adjusted.add(span.copy(end = e + delta))
+                } else {
+                    adjusted.add(span)
+                }
+            } else {
+                // Deletion or replacement overlapping the span
+                val newStart = when {
+                    s < prefixLen -> s
+                    s < oldEditEnd -> newEditEnd
+                    else -> s + delta
+                }
+                val newEnd = when {
+                    e <= prefixLen -> e
+                    e <= oldEditEnd -> prefixLen
+                    else -> e + delta
+                }
+                if (newEnd > newStart) {
+                    adjusted.add(span.copy(start = newStart, end = newEnd))
+                }
+            }
+        }
+
+        if (newEditEnd > prefixLen && pendingFormats.isNotEmpty()) {
+            for (fmt in pendingFormats) {
+                adjusted.add(StyleSpan(fmt, prefixLen, newEditEnd))
+            }
+        }
+
+        return normalizeStyleSpans(adjusted, newText.length)
+    }
+
+    /**
+     * Toggles [format] on [selectionStart]..[selectionEnd] without touching the plain text string.
+     */
+    fun toggleStyleSpan(
+        spans: List<StyleSpan>,
+        textLength: Int,
+        selectionStart: Int,
+        selectionEnd: Int,
+        format: TextFormat,
+    ): List<StyleSpan> {
+        if (textLength <= 0) return emptyList()
+        val start = minOf(selectionStart, selectionEnd).coerceIn(0, textLength)
+        val end = maxOf(selectionStart, selectionEnd).coerceIn(0, textLength)
+        val normalized = normalizeStyleSpans(spans, textLength)
+
+        if (start == end) {
+            // Collapsed cursor inside an existing span -> remove that span
+            val hit = normalized.firstOrNull { it.format == format && start in it.start..it.end }
+            return if (hit != null) normalized - hit else normalized
+        }
+
+        val sameFormat = normalized.filter { it.format == format }
+        val fullyCovered = sameFormat.any { it.start <= start && it.end >= end }
+
+        return if (fullyCovered) {
+            val out = mutableListOf<StyleSpan>()
+            for (span in normalized) {
+                if (span.format != format || span.end <= start || span.start >= end) {
+                    out.add(span)
+                } else {
+                    if (span.start < start) out.add(span.copy(end = start))
+                    if (span.end > end) out.add(span.copy(start = end))
+                }
+            }
+            normalizeStyleSpans(out, textLength)
+        } else {
+            normalizeStyleSpans(normalized + StyleSpan(format, start, end), textLength)
+        }
+    }
+
+    /**
+     * Returns active [TextFormat]s for the current cursor/selection plus any pending typing formats.
+     */
+    fun activeFormatsForSpans(
+        spans: List<StyleSpan>,
+        selectionStart: Int,
+        selectionEnd: Int,
+        pendingFormats: Set<TextFormat> = emptySet(),
+        suppressedFormats: Set<TextFormat> = emptySet(),
+    ): Set<TextFormat> {
+        val start = minOf(selectionStart, selectionEnd)
+        val end = maxOf(selectionStart, selectionEnd)
+        val active = mutableSetOf<TextFormat>()
+        active.addAll(pendingFormats)
+        for (format in TextFormat.entries) {
+            if (format in suppressedFormats) continue
+            val matches = if (start == end) {
+                spans.any { it.format == format && start in it.start..it.end && it.end > it.start }
+            } else {
+                spans.any { it.format == format && it.start <= start && it.end >= end }
+            }
+            if (matches) active.add(format)
+        }
+        return active
+    }
+
+    /**
+     * Renders plain [text] with [spans] shifted by [baseOffset] into an [AnnotatedString].
+     */
+    fun buildStyledText(
+        text: String,
+        spans: List<StyleSpan>,
+        baseOffset: Int = 0,
+    ): AnnotatedString {
+        if (text.isEmpty() || spans.isEmpty()) return AnnotatedString(text)
+        val endGlobal = baseOffset + text.length
+        val relevant = spans.filter { it.end > baseOffset && it.start < endGlobal }
+        if (relevant.isEmpty()) return AnnotatedString(text)
+
+        return buildAnnotatedString {
+            append(text)
+            for (span in relevant) {
+                val localStart = (span.start - baseOffset).coerceIn(0, text.length)
+                val localEnd = (span.end - baseOffset).coerceIn(0, text.length)
+                if (localEnd > localStart) {
+                    addStyle(
+                        style = SpanStyle(
+                            fontWeight = if (span.format == TextFormat.BOLD) FontWeight.Bold else null,
+                            fontStyle = if (span.format == TextFormat.ITALIC) FontStyle.Italic else null,
+                            textDecoration = if (span.format == TextFormat.UNDERLINE) TextDecoration.Underline else null,
+                        ),
+                        start = localStart,
+                        end = localEnd,
+                    )
+                }
+            }
+        }
     }
 
     /**
